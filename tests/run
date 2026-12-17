@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Run every test, each in its own scratch directory. Exits non-zero if any fail.
+#
+# Needs bash, git and jq; the two tests that only make sense with gh installed
+# skip themselves without it. Nothing touches the network.
+set -u
+cd "$(dirname "$0")"
+
+rc=0
+for t in *.sh ; do
+    [ "$t" != helpers.sh ] || continue
+    echo "$t"
+    bash "./$t" || rc=1
+done
+
+[ "$rc" = 0 ] && echo "all passed" || echo "SOME TESTS FAILED"
+exit $rc

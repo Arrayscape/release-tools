@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+# Record that a commit fixes an issue, as a tag.
+#
+#   fixes 23                  this commit finishes #23
+#   fixes --partial 31        some of #31's work shipped; the issue stays open
+#   fixes 23 <commit>         tag a commit other than HEAD
+#   fixes -f 23               move an existing tag
+#   fixes -y 23               skip the confirmation (scripts, CI)
+#
+# The tag -- fixes/N or partial/N -- is the record the other release tools run
+# on. issue-sync files the issue under whichever release first contains the
+# tagged commit, issue-gate asks for it to be verified before a promotion, and
+# issue-close closes a fixes/N once a promotion puts it live. A partial/N is
+# never closed: some of the work shipped, and the issue is waiting on something
+# else. So this tag decides whether the issue ever closes by itself.
+#
+# A tag rather than a line in the commit message, because "this fixes #23" is
+# usually only true once it has been built and looked at. A commit message
+# asserts it before anyone knows, and correcting it means rewriting history; a
+# tag is made when it is known, and moved when it was wrong. GitHub's closing
+# keywords are worse: one reaching the default branch closes the issue at once,
+# before the fix is built, let alone checked.
+#
+# Before tagging it checks that the issue exists and is not a pull request, that
+# the commit is already on the remote, and that the issue will have one tag and
+# not two. Then it prints the issue title beside the commit subject and asks,
+# because a valid number is not the same as the right one, and reading the two
+# together is the only check that catches that.
+#
+# Settings: github.repo. Reasons: DECISIONS.md in the release-tools repository.
+#
+# usage: fixes [--partial] [-f] [-y] ISSUE [COMMIT]
+set -euo pipefail
+
+. "$(dirname "$0")/release-tools-lib.sh"
+
+KIND=fixes
+FORCE=
+YES=
+while [ $# -gt 0 ] ; do
+    case "$1" in
+        --partial) KIND=partial; shift ;;
+        --fixes)   KIND=fixes;   shift ;;
+        -f|--force) FORCE=1;     shift ;;
+        -y|--yes)   YES=1;       shift ;;
+        -h|--help) rt_help; exit 0 ;;
+        -*) echo "fixes: unknown option $1" >&2; exit 2 ;;
+        *) break ;;
+    esac
+done
+
+[ $# -ge 1 ] || { echo "usage: fixes [--partial] [-f] [-y] ISSUE [COMMIT]" >&2; exit 2; }
+
+ISSUE="${1#\#}"
+COMMIT="${2:-HEAD}"
+
+case "$ISSUE" in
+    ''|*[!0-9]*) echo "fixes: '$1' is not an issue number" >&2; exit 2 ;;
+esac
+
+rt_init
+rt_need gh jq
+REPO=$RT_repo
+
+SHA=$(git rev-parse --verify "$COMMIT^{commit}" 2>/dev/null) || {
+    echo "fixes: '$COMMIT' is not a commit in this repo" >&2; exit 2; }
+SHORT=$(git rev-parse --short "$SHA")
+
+#
+# Does the issue exist, and what is it? Checked before the commit, because a
+# mistyped number is the likelier mistake and reporting the other problem first
+# sends you to fix the wrong thing.
+#
+meta=$(gh api "repos/$REPO/issues/$ISSUE" 2>/dev/null) || {
+    echo "fixes: $REPO has no issue #$ISSUE" >&2; exit 1; }
+
+#
+# The one silent failure in this design.
+#
+# A tag names a SHA. Amend or rebase that commit afterwards and the tag still
+# points at the old, now-unreachable one -- `git describe --contains` finds
+# nothing, the issue drops out of every release, and nothing anywhere reports
+# an error. Requiring the commit to be on the remote already makes it immutable
+# in practice, which is the whole mitigation.
+#
+# "On the remote" is not the same as "on a remote branch". `mkversion` pushes
+# release tags, and pushing a tag pushes the commit it points at -- so a
+# just-released commit is pinned on the remote by that tag while no remote
+# branch contains it yet. That is just as safe from rewriting, and rejecting it
+# would refuse to tag the fix you only just released.
+#
+pushed=
+[ -z "$(git branch -r --contains "$SHA" 2>/dev/null)" ] || pushed=1
+
+if [ -z "$pushed" ] ; then
+    remote_tags=$(git ls-remote --tags origin 2>/dev/null \
+        | sed 's|.*refs/tags/||; s|\^{}$||' | sort -u)
+    for t in $(git tag --contains "$SHA" 2>/dev/null) ; do
+        if printf '%s\n' "$remote_tags" | grep -qxF "$t" ; then pushed=1; break; fi
+    done
+fi
+
+if [ -z "$pushed" ] ; then
+    echo "fixes: $SHORT is not on the remote -- no remote branch or tag contains it." >&2
+    echo "       Push it first. A tag on a commit you later amend or rebase" >&2
+    echo "       points at nothing, and no tool downstream will notice." >&2
+    exit 1
+fi
+
+title=$(printf '%s' "$meta" | jq -r '.title')
+state=$(printf '%s' "$meta" | jq -r '.state')
+is_pr=$(printf '%s' "$meta" | jq -r 'if .pull_request then "yes" else "no" end')
+
+[ "$is_pr" = "no" ] || { echo "fixes: #$ISSUE is a pull request, not an issue" >&2; exit 1; }
+
+TAG="$KIND/$ISSUE"
+OTHER=$([ "$KIND" = fixes ] && echo "partial/$ISSUE" || echo "fixes/$ISSUE")
+
+#
+# One tag per issue. Both would put the issue in the release twice, and
+# issue-sync walks tags rather than issues -- it would process it twice, and
+# whichever came last would win.
+#
+existing_other=$(git tag -l "$OTHER")
+existing_self=$(git tag -l "$TAG")
+
+if [ -n "$existing_self" ] && [ -z "$FORCE" ] ; then
+    at=$(git rev-parse --short "$existing_self")
+    if [ "$(git rev-list -n1 "$existing_self")" = "$SHA" ] ; then
+        echo "$TAG already points at $SHORT -- nothing to do."
+        exit 0
+    fi
+    echo "fixes: $TAG already exists, pointing at $at." >&2
+    echo "       Re-fixing in a later release should be deliberate: pass -f." >&2
+    exit 1
+fi
+
+#
+# Confirm before acting, not after.
+#
+# Validation can prove the issue number exists; it cannot prove it is the right
+# one, and nothing can prove the right commit was picked. Both mistakes are
+# obvious the moment the issue title and the commit subject are read together,
+# but only if there is still a chance to stop. Printing them after the tag is
+# made and pushed is decoration.
+#
+subject=$(git log -1 --format=%s "$SHA")
+
+echo
+echo "  issue   #$ISSUE  $title"
+echo "  commit  $SHORT  $subject"
+echo "  tag     $TAG"
+[ "$state" != "closed" ] || echo "  note    #$ISSUE is already closed"
+[ -z "$existing_other" ] || echo "  note    replaces $OTHER ($KIND supersedes it)"
+[ -z "$existing_self" ] || echo "  note    moves $TAG from $(git rev-parse --short "$existing_self")"
+echo
+
+if [ -z "$YES" ] ; then
+    #
+    # No TTY and no -y means nobody is reading the prompt. Refuse rather than
+    # defaulting either way: proceeding silently is the failure this guard
+    # exists to prevent, and failing silently would be just as confusing.
+    #
+    if [ ! -t 0 ] ; then
+        echo "fixes: not a terminal -- pass -y to tag without confirming." >&2
+        exit 1
+    fi
+    printf '  tag it? [y/N] '
+    read -r reply
+    case "$reply" in
+        y|Y|yes|YES) ;;
+        *) echo "  nothing tagged."; exit 1 ;;
+    esac
+fi
+
+git tag -f "$TAG" "$SHA" >/dev/null
+[ -z "$existing_other" ] || git tag -d "$OTHER" >/dev/null
+
+#
+# Pushed immediately. A tag that only exists locally is invisible to
+# issue-sync, to the gate, and to anybody else's clone -- which is
+# indistinguishable from never having tagged it.
+#
+# THE ERROR TEXT IS PRINTED, not summarised, because the reason is usually the
+# only thing worth knowing. A sandbox whose proxy refuses tag pushes answers
+# with a bare HTTP 403 that never reaches GitHub's own rules, and "the push
+# failed" would send someone to look in repository settings instead.
+#
+if ! push_err=$(git push --force origin "refs/tags/$TAG" 2>&1) ; then
+    echo "fixes: tagged $TAG here, but the push failed:" >&2
+    printf '%s\n' "$push_err" | sed 's/^/       | /' >&2
+    echo "       The tag now exists on this machine and nowhere else, which" >&2
+    echo "       is invisible to issue-sync and to the gate. Either push it:" >&2
+    echo "         git push --force origin refs/tags/$TAG" >&2
+    echo "       or drop it so it cannot be mistaken for a record:" >&2
+    echo "         git tag -d $TAG" >&2
+    exit 1
+fi
+
+if [ -n "$existing_other" ] ; then
+    if ! del_err=$(git push --delete origin "refs/tags/$OTHER" 2>&1) ; then
+        echo "fixes: $TAG is pushed, but the superseded $OTHER could not be" >&2
+        echo "       deleted from the remote:" >&2
+        printf '%s\n' "$del_err" | sed 's/^/       | /' >&2
+        echo "       Delete it by hand -- both tags on one issue puts it in" >&2
+        echo "       the release twice: git push --delete origin refs/tags/$OTHER" >&2
+    fi
+fi
+
+echo "  tagged $TAG -> $SHORT, pushed"
+echo
+echo "  Next: cut a release ($RT_tools_dir/mkversion repo-tag-patch) and run"
+echo "  $RT_tools_dir/issue-sync, which files #$ISSUE under whichever release contains $SHORT."

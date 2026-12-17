@@ -1,0 +1,148 @@
+# release-tools
+
+Bookkeeping for a project that builds each release once, checks it on a staging
+environment, and then puts that same build on production — with GitHub issues
+as the record of what was fixed, which release it shipped in, and who checked
+it.
+
+The deploy and the promotion themselves are each project's own: a container on
+a server, a Cloud Run service, anything. These tools are what goes around them,
+so that "is this issue fixed?" has an answer nobody has to remember.
+
+## How it fits together
+
+1. **Every change has an issue.** Commits link to it with `See #12`. The git
+   hooks refuse `Fixes #12` and the other closing keywords, because GitHub would
+   close the issue the moment the commit reached the default branch, before
+   anything was built.
+2. **When a commit finishes an issue, it is tagged.** `fixes 12` tags it
+   `fixes/12`; `fixes --partial 12` tags work that shipped while the issue
+   stays open. From a browser session, the **Record a fix** button does the
+   same thing.
+3. **Deploying to staging cuts a release.** `mkversion repo-tag-patch` tags
+   the commit `release-1.4.1+<timestamp>`; `issue-sync` writes that release
+   into each fixed issue's *Fixed in release* field and files it under a
+   milestone for the release; then the project builds once and deploys.
+4. **A person checks each fix on staging** and types the build they checked
+   into the issue's *Verified in release* field. Nobody sets it for them.
+5. **Promoting asks first.** `issue-gate` refuses unless every fix in the
+   release staging serves records a verification against a build containing
+   it. Production then gets the build staging runs. Afterwards `issue-close`
+   closes the issues that just went live, so *closed* means live and checked,
+   and `target-release clear` takes the "wanted next" label off them.
+
+Why each step is the way it is: [DECISIONS.md](DECISIONS.md).
+
+## What is here
+
+| Tool | Does |
+|---|---|
+| `fixes` | Tag the commit that fixes an issue, after checking the issue exists and the commit is pushed |
+| `mkversion` | Cut and push a release tag; write version and build-info files |
+| `issue-sync` | Copy which release each fix is in onto the issues, and file per-release milestones |
+| `issue-gate` | Report whether every fix on staging has been verified; non-zero if not |
+| `issue-close` | Close the issues a promotion put live and verified |
+| `target-release` | List, check and clear the "wanted in the next release" label |
+| `ci-explain` | Turn a failed run's log into one plain annotation and summary, starting with whether the site changed |
+| `release-tools` | Read a setting, ask what an environment serves, check the installation |
+| hooks: `commit-msg`, `pre-commit`, `pre-push` | Refuse closing keywords, and commits authored as Claude (an `@anthropic.com` address) |
+| workflows: Record a fix, Auto-assign | The tag button, and assigning new unassigned issues for triage |
+
+Each tool's opening comment is its manual: `<tool> --help` prints it.
+
+## Installing
+
+You need bash 3.2 or later, git, jq, curl, and the GitHub CLI (`gh`), signed in.
+
+1. Copy [`release-tools.ini.example`](release-tools.ini.example) to
+   `release-tools.ini` at the top of your repository and fill in every
+   setting. There are no defaults; a tool that finds a setting missing, empty,
+   misspelt or repeated stops and names it. The file is INI as git writes its
+   own config, and `git config -f release-tools.ini --list` shows exactly what
+   the tools will read.
+2. From a checkout of this repository at a release tag:
+
+       git clone https://github.com/Arrayscape/release-tools
+       cd release-tools && git checkout v1.0.0
+       ./install /path/to/your/project
+
+   That copies the tools into `<install.tools-dir>`, the hooks into
+   `<install.hooks-dir>` and the workflows into `.github/workflows`, and
+   writes `<install.tools-dir>/release-tools.manifest`: the version, and a
+   digest of every file.
+3. Commit the installed files and `release-tools.ini` in your project.
+4. Enable the hooks once per clone:
+   `git config core.hooksPath <install.hooks-dir>`.
+5. Run `<install.tools-dir>/release-tools check` as part of your project's
+   lint. It fails if an installed file has been edited, or if a setting that
+   was written into the files has changed since the install.
+
+To update, install again from a newer tag. A Makefile target keeps the version
+in one place:
+
+```make
+RELEASE_TOOLS_VERSION = v1.0.0
+
+release-tools:
+	@tmp=$$(mktemp -d) && \
+	 git clone -q --depth 1 --branch $(RELEASE_TOOLS_VERSION) \
+	     https://github.com/Arrayscape/release-tools "$$tmp" && \
+	 "$$tmp/install" . ; rc=$$? ; rm -rf "$$tmp" ; exit $$rc
+```
+
+The tools are copies rather than a submodule or a fetch at run time, so a
+fresh clone, a cloud session and a CI runner need nothing else. Change a tool
+here and install it again; never edit the copy.
+
+## Settings
+
+All in `release-tools.ini`, all required. The example file explains each one.
+Names are `section.key`, as git spells them, and `release-tools config NAME`
+prints one for a Makefile or workflow.
+
+| Setting | Used by |
+|---|---|
+| `github.repo` | the GitHub repository, `owner/name`; its owner holds the issue fields |
+| `issues.fixed-field`, `issues.verified-field` | organization issue fields, both type text |
+| `issues.unverified-value` | what `issue-sync` seeds into `issues.verified-field` so it shows |
+| `issues.target-label` | `target-release` |
+| `staging.name`, `production.name` | messages and button names |
+| `staging.version-url`, `production.version-url` | where each environment reports what it serves |
+| `deploy.live-marker` | `ci-explain`: the line a deploy prints once the new version is serving |
+| `issues.assignee` | Auto-assign |
+| `install.tools-dir`, `install.hooks-dir` | `install` |
+
+## What GitHub needs
+
+- **Two organization issue fields, both type text**, named as
+  `issues.fixed-field` and `issues.verified-field`. GitHub caps their names at
+  25 characters. Not a dropdown — see DECISIONS.md.
+- **The label** named as `issues.target-label`.
+- **A token that can write organization issue fields, for `issue-sync`.** The
+  workflow's own `GITHUB_TOKEN` cannot even read them. A GitHub App with
+  `issue_fields: write`, `issues: write` and `metadata: read`, minted per run
+  with `actions/create-github-app-token`, is the narrowest thing that can.
+- Record a fix needs only `contents: write`, which `GITHUB_TOKEN` has.
+
+## What each environment must serve
+
+At `staging.version-url` and `production.version-url`, JSON whose `version` is
+the release tag the running build was made from:
+
+```json
+{"version": "release-1.4.1+2026-09-24-22-17-12", "commit": "…", "dirty": false}
+```
+
+Only `version` is read. `mkversion buildinfo-make-json FILE` writes such a file
+at build time. A build from an untagged tree reports `(untagged)`, which the
+tools treat as "not reporting a release".
+
+## Developing
+
+`tests/run` runs everything, on bash 3.2 as well as current bash; nothing in it
+touches the network. Releases of this repository are tags `vMAJOR.MINOR.PATCH`,
+and `install` refuses to install anything else unless given `--unreleased`.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

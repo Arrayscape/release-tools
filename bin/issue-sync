@@ -1,0 +1,287 @@
+#!/usr/bin/env bash
+# Tell the issue tracker which release each fix landed in.
+#
+#   issue-sync           write it
+#   issue-sync --check   report what is out of date, change nothing; non-zero if any
+#
+# The git tags are the record: fixes/23 marks the commit that finished #23,
+# partial/31 marks work that shipped while #31 stayed open. Which release
+# contains a fix is then a question git answers, not a memory:
+#
+#   git describe --contains <the tagged commit> --match 'release-*'
+#
+# The person testing is looking at GitHub, not at a clone, so this copies the
+# answer across three ways:
+#
+#   issues.fixed-field     the release, on each issue
+#   issues.verified-field  seeded where empty with issues.unverified-value, so
+#                          that it shows
+#   a milestone            one per release, listing what went into it
+#
+# It is one-way: the tags are the truth and this is a projection of them. The
+# milestones are a generated view, never kept by hand, so they cannot disagree
+# with the field -- both come from the same tags.
+#
+# Every fix is asked about every time, not just the newest release's. Walking
+# only the range since the last release stamps an issue only if a sync ran
+# during the exact release that contained it, so one skipped sync loses issues
+# for good. Asking per fix backfills anything missed, and running it twice
+# changes nothing the second time, which is what makes it safe to require
+# before every deploy. --check is the same code with the writes turned off, so
+# it cannot drift from what a real run would do.
+#
+# Requires a clean tree with HEAD tagged as a release, as mkversion verify-tag
+# defines it -- delegated rather than reimplemented, so there is one definition
+# of "this commit is a release".
+#
+# Settings: github.repo, issues.fixed-field, issues.verified-field,
+# issues.unverified-value. Both fields are organization issue fields of type
+# text. Reasons: DECISIONS.md in the release-tools repository.
+#
+# usage: issue-sync [--check]
+set -euo pipefail
+
+. "$(dirname "$0")/release-tools-lib.sh"
+
+CHECK=
+case "${1:-}" in
+    --check)   CHECK=1 ;;
+    -h|--help) rt_help; exit 0 ;;
+    "")        ;;
+    *)         echo "usage: issue-sync [--check]" >&2; exit 2 ;;
+esac
+
+rt_init
+rt_need_gh
+
+REPO=$RT_repo
+ORG=$RT_ORG
+FIXED_FIELD=$RT_fixed_field
+VERIFIED_FIELD=$RT_verified_field
+UNVERIFIED=$RT_unverified_value
+
+#
+# Clean tree, HEAD is a release. mkversion says so or we stop here.
+#
+"$RT_BIN/mkversion" verify-tag >/dev/null
+
+#
+# --points-at, not --contains: the latter answers "which tag contains this
+# commit" and returns `release-1.2.0~2` for a commit two before the tag. Here
+# the question is whether HEAD *is* a release, which has to be exact.
+#
+CURRENT=$(git tag --points-at HEAD --list 'release-*' | head -1)
+[ -n "$CURRENT" ] || {
+    echo "issue-sync: HEAD carries no release-* tag." >&2
+    echo "            Cut one first: $RT_tools_dir/mkversion repo-tag-minor" >&2
+    exit 2; }
+
+#
+# Every fix, and the release that FIRST contains it. `git describe --contains`
+# answers exactly that, as a property of the tag rather than of when this runs.
+#
+# It returns `release-1.1.1+2026-09-24-22-42-29~5` for a commit five before the
+# tag; everything from ~ or ^ onwards is the distance, not the name.
+#
+declare -a pairs=()
+unreleased=""
+
+while read -r tag ; do
+    [ -n "$tag" ] || continue
+    n=${tag##*/}
+    #
+    # A fixes/ tag supersedes a partial/ one for the same issue. Both are true
+    # and both may exist -- they point at different commits, and the partial is
+    # how the tracker said "shipped, but not finished" at the time -- but only
+    # the one that finished the issue answers "fixed in which release". Without
+    # this the issue is written twice per run, the second write wins by tag
+    # order alone, and --check reports drift forever against a value a real
+    # run would put back.
+    #
+    case "$tag" in
+        partial/*) git rev-parse -q --verify "fixes/$n" >/dev/null 2>&1 && continue ;;
+    esac
+    commit=$(git rev-list -n1 "$tag")
+    rel=$(git describe --contains "$commit" --match 'release-*' 2>/dev/null || true)
+    rel=${rel%%[~^]*}
+
+    if [ -z "$rel" ] ; then
+        unreleased="${unreleased} #${n}"
+        continue
+    fi
+    pairs+=("${n}:${rel}")
+done < <(git tag -l 'fixes/*' 'partial/*')
+
+echo "head release: $CURRENT"
+
+[ -z "$unreleased" ] || {
+    echo "not in any release yet (skipped):$unreleased"; }
+
+[ "${#pairs[@]}" -gt 0 ] || { echo "no fixes/* or partial/* tags -- nothing to sync."; exit 0; }
+echo "fixes tagged: ${#pairs[@]}"
+echo
+
+#
+# Field ids, looked up by name rather than written down: an id is meaningless
+# in a diff, and the names are what the issue sidebar shows. The node id is what
+# GraphQL's setIssueFieldValue takes.
+#
+fields=$(gh api "orgs/$ORG/issue-fields")
+
+field_node() { printf '%s' "$fields" | jq -r --arg n "$1" '.[] | select(.name==$n) | .node_id // empty'; }
+
+fixed_id=$(field_node "$FIXED_FIELD")
+[ -n "$fixed_id" ] || {
+    echo "issue-sync: no org issue field named '$FIXED_FIELD' in $ORG." >&2
+    echo "            Create it (text) before running this." >&2
+    exit 2; }
+
+verified_id=$(field_node "$VERIFIED_FIELD")
+
+#
+# Text, not single_select. Nothing here maintains dropdown options, so a
+# single_select would never offer the release just cut and the tester would
+# have nothing to pick -- and GitHub caps one at 100 options, which a project
+# releasing several times a day reaches within weeks.
+#
+verified_type=$(printf '%s' "$fields" | jq -r --arg n "$VERIFIED_FIELD" \
+    '.[] | select(.name==$n) | .data_type // empty')
+[ -z "$verified_id" ] || [ "$verified_type" = "text" ] || {
+    echo "issue-sync: org issue field '$VERIFIED_FIELD' is '$verified_type', expected 'text'." >&2
+    echo "            A dropdown here reaches GitHub's 100-option cap; see the" >&2
+    echo "            release-tools DECISIONS.md before changing it." >&2
+    exit 2; }
+
+#
+# The sentinel.
+#
+# GitHub does not render a field with no value. Left empty,
+# issues.verified-field is invisible on exactly the issues someone is supposed
+# to fill it in on -- so it is seeded below with issues.unverified-value, and
+# the tester edits a field they can see rather than hunting for one they cannot.
+#
+# It is never mistaken for a sign-off: the gate resolves the value to a build,
+# and the sentinel is not one.
+#
+
+drift=0
+wrote=0
+same=0
+seeded=0
+filed=0
+
+#
+# A milestone per release, named after the release: one page listing exactly
+# what went into it, which otherwise needs a clone and a tag range to answer.
+#
+# Every page of them. A single page of 100 runs out after a hundred releases
+# with fixes in them; past that an existing milestone looks missing, creating
+# it again fails, and with it the deploy this runs in front of.
+#
+list_milestones() {
+    gh api --paginate "repos/$REPO/milestones?state=all&per_page=100" | jq -s 'add // []'
+}
+milestones=$(list_milestones)
+
+for rel in $(printf '%s\n' "${pairs[@]}" | sed 's/^[0-9]*://' | sort -u) ; do
+    have=$(printf '%s' "$milestones" | jq -r --arg t "$rel" '[.[] | select(.title==$t)] | length')
+    [ "$have" = "0" ] || continue
+
+    drift=$((drift+1))
+    if [ -n "$CHECK" ] ; then
+        echo "  no milestone for release: $rel"
+        continue
+    fi
+
+    sha=$(git rev-list -n1 "$rel" 2>/dev/null || echo unknown)
+    when=$(git log -1 --format=%ad --date=short "$rel" 2>/dev/null || echo unknown)
+    jq -n --arg t "$rel" --arg d "Fixes contained in $rel, tagged at ${sha:0:12} on $when. Generated by issue-sync from the fixes/N git tags -- do not curate by hand." \
+      '{title:$t, description:$d}' \
+      | gh api -X POST "repos/$REPO/milestones" --input - >/dev/null
+    echo "  created milestone: $rel"
+done
+milestones=$(list_milestones)
+
+for pair in "${pairs[@]}" ; do
+    n=${pair%%:*}
+    want=${pair#*:}
+
+    #
+    # One read per issue, and the node id comes off it: REST's .node_id is the
+    # GraphQL global id. Piped through jq rather than gh's --jq because the
+    # field names are variables, and --arg keeps them data.
+    #
+    body=$(gh api "repos/$REPO/issues/$n" 2>/dev/null || true)
+    node=$(printf '%s' "$body" | jq -r '.node_id // empty')
+    current_value=$(printf '%s' "$body" | jq -r --arg f "$FIXED_FIELD" \
+          '[.issue_field_values[]? | select(.issue_field_name==$f)
+            | (.value // "")] | join("")' 2>/dev/null || true)
+    verified_value=$(rt_verified_value "$body")
+
+    if [ "$current_value" != "$want" ] ; then
+        drift=$((drift+1))
+        if [ -n "$CHECK" ] ; then
+            printf '  #%-4s %s -> %s\n' "$n" "${current_value:-(unset)}" "$want"
+        else
+            jq -n --arg i "$node" --arg f "$fixed_id" --arg t "$want" \
+              '{query:"mutation($i:ID!,$f:ID!,$t:String!){ setIssueFieldValue(input:{issueId:$i, issueFields:[{fieldId:$f, textValue:$t}]}){ clientMutationId } }",
+                variables:{i:$i,f:$f,t:$t}}' \
+              | gh api graphql --input - >/dev/null
+            printf '  #%-4s %s -> %s\n' "$n" "${current_value:-(unset)}" "$want"
+            wrote=$((wrote+1))
+        fi
+    else
+        same=$((same+1))
+    fi
+
+    #
+    # Seed only when empty. A value the tester set is never overwritten --
+    # including one naming an older release, which the gate will reject anyway.
+    # That is the gate's call to make, not this script's.
+    #
+    # Which makes the read above load-bearing: if it came back empty for an
+    # issue that does hold a value, this would overwrite a real sign-off with
+    # the sentinel, and every check here would still pass.
+    #
+    if [ -z "$verified_value" ] && [ -n "$verified_id" ] ; then
+        drift=$((drift+1))
+        if [ -n "$CHECK" ] ; then
+            printf '  #%-4s %s: (unset) -> %s\n' "$n" "$VERIFIED_FIELD" "$UNVERIFIED"
+        else
+            jq -n --arg i "$node" --arg f "$verified_id" --arg t "$UNVERIFIED" \
+              '{query:"mutation($i:ID!,$f:ID!,$t:String!){ setIssueFieldValue(input:{issueId:$i, issueFields:[{fieldId:$f, textValue:$t}]}){ clientMutationId } }",
+                variables:{i:$i,f:$f,t:$t}}' \
+              | gh api graphql --input - >/dev/null
+            printf '  #%-4s %s: (unset) -> %s\n' "$n" "$VERIFIED_FIELD" "$UNVERIFIED"
+            seeded=$((seeded+1))
+        fi
+    fi
+
+    #
+    # An issue belongs to the release that first contains its fix -- the same
+    # answer the field carries, so the two can never disagree.
+    #
+    ms_now=$(printf '%s' "$body" | jq -r '.milestone.title // ""')
+    if [ "$ms_now" != "$want" ] ; then
+        drift=$((drift+1))
+        if [ -n "$CHECK" ] ; then
+            printf '  #%-4s milestone: %s -> %s\n' "$n" "${ms_now:-(none)}" "$want"
+        else
+            gh issue edit "$n" --repo "$REPO" --milestone "$want" >/dev/null
+            printf '  #%-4s milestone: %s -> %s\n' "$n" "${ms_now:-(none)}" "$want"
+            filed=$((filed+1))
+        fi
+    fi
+done
+
+echo
+if [ -n "$CHECK" ] ; then
+    if [ "$drift" != "0" ] ; then
+        echo "$drift item(s) out of date -- run: $RT_tools_dir/issue-sync"
+        exit 1
+    fi
+    echo "tracker is in sync ($same issue(s) already correct)."
+    exit 0
+fi
+
+echo "wrote $wrote, seeded $seeded, filed $filed, already correct $same."

@@ -1,0 +1,34 @@
+# Assign every new issue that arrives with no assignee, for triage.
+#
+# An issue form's `assignees:` line only fires for issues filed through the
+# form. Anything opened with `gh issue create`, through the API, or via the
+# blank-issue link arrives with no assignee and would sit unnoticed.
+#
+# The guard matters: without it this would add the triage assignee to issues
+# deliberately opened assigned to someone else, which is exactly the noise
+# that makes people stop reading notifications. Only genuinely unassigned
+# issues are touched.
+#
+# Installed by release-tools; change it there, not here. The assignee is the
+# `issues.assignee` setting in release-tools.ini.
+name: Auto-assign new issues
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  issues: write
+
+jobs:
+  assign:
+    # Already has an assignee -- from the form, or set deliberately. Leave it.
+    if: github.event.issue.assignees[0] == null
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Assign to @@ASSIGNEE@@ for triage
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NUMBER: ${{ github.event.issue.number }}
+          REPO: ${{ github.repository }}
+        run: gh issue edit "$NUMBER" --repo "$REPO" --add-assignee @@ASSIGNEE@@

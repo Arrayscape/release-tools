@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Refuse a commit authored by the assistant rather than by the person.
+#
+# The commit author is a claim about who decided the change, and the person
+# directing the work is the one who decided it. An agent typing on their
+# behalf belongs in a `Co-Authored-By:` trailer, which is exactly what that
+# trailer is for: the commit is theirs, the help is recorded.
+#
+# This is not pedantry about credit. The author field is what GitHub attributes
+# in the history, what `git log --author` finds, and what anyone reading the
+# repository in a year uses to work out who to ask about a change. A history
+# where every change was authored by an assistant can answer neither question.
+#
+# A cloud environment typically sets the assistant's identity by default, and a
+# sandbox gets a fresh clone every session, so the right identity has to be set
+# per session rather than once -- which is the reason this is a hook instead of
+# a note in a document.
+#
+# `git commit --no-verify` still bypasses it, like the other hooks here: a hook
+# should not be able to trap someone who knows what they are doing.
+#
+# Installed by release-tools; change it there, not here.
+set -euo pipefail
+
+ident=$(git var GIT_AUTHOR_IDENT)
+# "Name <email> 1760000000 +0000" -> the two halves.
+name=${ident%% <*}
+email=${ident#*<}; email=${email%%>*}
+
+case "$email" in
+    *@anthropic.com|*@users.noreply.anthropic.com) ;;
+    *)
+        # The name alone is not enough to refuse on -- somebody is called
+        # Claude -- but with a non-Anthropic address it is their commit.
+        exit 0 ;;
+esac
+
+cat >&2 <<EOF
+
+pre-commit: this commit would be authored by the assistant, not by you.
+
+    author: $name <$email>
+
+The author field says who decided the change, which is the person directing
+the work; the assistant's part belongs in a trailer:
+
+    git config user.name  "Your Full Name"
+    git config user.email "you@example.com"
+
+    Co-Authored-By: $name <$email>
+
+A fresh clone has no identity set, so this needs doing once per clone --
+including once per cloud session, which gets a new one every time. Where
+git config is not allowed, set GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL,
+GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL on the git commit command itself.
+
+Deliberate and you know why? git commit --no-verify
+
+EOF
+exit 1

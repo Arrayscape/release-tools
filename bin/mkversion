@@ -1,0 +1,554 @@
+#!/bin/bash
+# Cut release tags, and write version files from them.
+#
+#   mkversion repo-tag-patch|minor|major   tag HEAD as the next release and push the tag
+#   mkversion verify-tag                   fail unless the tree is clean and HEAD is a release
+#   mkversion version-make-TYPE TOOL FILE...
+#                                          write the version, as golang, html, js or txt
+#   mkversion buildinfo-make-TYPE FILE...  write the version plus what the build was made
+#                                          from, as html, txt or json
+#
+# Releases are tags named release-MAJOR.MINOR.PATCH+STAMP, where STAMP is the
+# time the tag was cut (release-1.4.0+2026-09-24-22-17-12). The prefix is not a
+# setting: every release tool matches 'release-*', and a project that tags its
+# releases some other way is not using these tools.
+#
+# repo-tag-* refuses a dirty tree, and pushes the one tag it made -- not every
+# local tag, since a stale local tag (one since moved on the remote) would then
+# fail the release for a reason that has nothing to do with it.
+#
+# buildinfo-make-json is what a site serves for the other tools to ask what it
+# is running: its `version` is the release tag itself. See the release-tools
+# README for that contract.
+#
+# Environment, for one run: SEMVER=<tag> uses that instead of asking git;
+# DISALLOW_UNCOMMITTED=false skips the clean-tree check. mkversion reads no
+# settings file.
+
+set -o nounset
+set -o errexit
+
+config_verbose="false"
+
+function fatal {
+	echo FAILURE: $* 1>&2
+	exit 1
+}
+
+function warn {
+	echo WARNING: $* 1>&2
+}
+
+function info {
+	echo INFO: $* 1>&2
+}
+
+config_norun="false"
+function run {
+	if [ "${config_norun}" = "true" ] ; then
+		echo "NORUN: $*" 1>&2
+		return 0
+	fi
+
+	echo "RUN: $@" 1>&2
+	if ! "$@" ; then
+		fatal "$@"
+	fi
+}
+
+function repo_has_changes {
+	local result="$(git status --porcelain)"
+	if [ -z "${result}" ] ; then
+		return 1
+	fi
+
+	return 0
+}
+
+function repo_last_commit {
+	git rev-parse HEAD
+}
+
+function semver_update {
+	semver="${semver_major}.${semver_minor}.${semver_patch}"
+
+	if [ ! -z "${prerelease_override+x}" ] ; then
+		semver_prere="${prerelease_override}"
+	fi
+
+	if [ ! -z "${semver_prere}" ] ; then
+		semver="${semver}-${semver_prere}"
+	fi
+
+	if [ ! -z "${semver_build}" ] ; then
+		semver="${semver}+${semver_build}"
+	fi
+
+	if [ "${config_verbose}" = "true" ] ; then
+		info "major : ${semver_major}"
+		info "minor : ${semver_minor}"
+		info "patch : ${semver_patch}"
+		info "prere : ${semver_prere}"
+		info "build : ${semver_build}"
+		info "semver: ${semver}"
+	fi
+}
+
+function semver_parse {
+	local vers="${1}"
+
+	#
+	# Parse the tag 
+	#
+	local semver_regex='^release-([0-9]+)\.([0-9]+)\.([0-9]+)(.*)'
+
+	if ! [[ "${vers}" =~ ${semver_regex} ]] ; then
+		warn "syntax error: ${vers}: not a semantic version"
+		return 1
+	fi
+
+	local sep=""
+	local extra=""
+
+	semver_major="${BASH_REMATCH[1]}"
+	semver_minor="${BASH_REMATCH[2]}"
+	semver_patch="${BASH_REMATCH[3]}"
+	semver_prere=""
+	semver_build=""
+
+	local extra="${BASH_REMATCH[4]}"
+
+	if [ ! -z "${extra}" ] ; then
+		local prere_regex='^-([^+]+)$'
+		local build_regex='^\+(.*)'
+		local pandb_regex='^-([^+]+)\+(.*)$'
+
+		if [[ "${extra}" =~ ${prere_regex} ]] ; then
+			semver_prere="${BASH_REMATCH[1]}"
+		elif [[ "${extra}" =~ ${build_regex} ]] ; then
+			semver_build="${BASH_REMATCH[1]}"
+		elif [[ "${extra}" =~ ${pandb_regex} ]] ; then
+			semver_prere="${BASH_REMATCH[1]}"
+			semver_build="${BASH_REMATCH[2]}"
+		else
+			warn "syntax error: ${vers}: illegal pre-release or build"
+			return 1
+		fi
+	fi
+
+	semver_update
+}
+
+
+function cinfo_fetch {
+	cinfo_commit="$(git rev-parse HEAD)"
+
+	local tag="$(git describe --contains "${cinfo_commit}" --match "release-*" 2>/dev/null || true)"
+
+	cinfo_tag="${tag}"
+}
+
+function cinfo_get_vers {
+	local vers="$(git describe --abbrev=0 --tags --match "release-*" 2>/dev/null)"
+
+	echo "${vers}"
+}
+
+#
+# Manages Semantic Version (https://semver.org) Tags in the repository
+#
+function repo_tag {
+	if [ $# -lt 1 ] ; then
+		fatal "missing args"
+	fi
+
+	run cinfo_fetch
+
+	#
+	# Fail if the current version is already tagged
+	#
+	if [ ! -z "${cinfo_tag}" ] ; then
+		warn "Last commit (${cinfo_commit}) is already tagged as: ${cinfo_tag}"
+		return 1
+	fi
+
+	#
+	# Find or create the last tag
+	#
+	local vers="$(cinfo_get_vers)"
+
+	if [ -z "${vers}" ] ; then
+		warn "Creating initial tag"
+		vers="release-0.0.0"
+	fi
+
+	run semver_parse "${vers}"
+
+	#
+	# Update the tag
+	#
+	while [ $# -gt 0 ] ; do
+		local mode="${1}"
+		shift
+
+		case "${mode}" in
+		increment-major)
+			semver_major="$((semver_major+1))"
+			semver_minor="0"
+			semver_patch="0"
+			;;
+		increment-minor)
+			semver_minor="$((semver_minor+1))"
+			semver_patch="0"
+			;;
+		increment-patch)
+			semver_patch="$((semver_patch+1))"
+			;;
+		set-prerelease)
+			semver_prere="${1}"
+			shift
+			;;
+		set-build)
+			semver_build="${1}"
+			shift
+			;;
+		*)
+			fatal "$0: unhandled mode: ${mode}"
+		esac
+	done
+
+	run semver_update
+
+	#
+	# Tag the latest version with the new tag
+	#
+	run git tag "release-${semver}" "${cinfo_commit}"
+	run git push origin "refs/tags/release-${semver}"
+
+	info "Tagged ${cinfo_commit} with release-${semver}"
+
+	return 0
+}
+
+function golang_mkversion {
+	local vers="${1}"
+	local package="${2}"
+	local file="${3}"
+
+	local goconst="$(echo ${package} | awk '{print toupper(substr($0, 0, 1))tolower(substr($0, 2))}')"
+
+	echo "package ${package}"				 > "${file}"
+	echo ""							>> "${file}"
+	echo "const ${goconst}SemanticVersion = \"${vers}\""	>> "${file}"
+}
+
+function html_mkversion {
+	local vers="${1}"
+	local tool="${2}"
+	local file="${3}"
+
+	echo "<html>"				 > "${file}"
+	echo " <body>"				>> "${file}"
+	echo "  <h1>${tool} Version</h1>"	>> "${file}"
+	echo "  <p>${vers}</p>"			>> "${file}"
+	echo " </body>"				>> "${file}"
+	echo "</html>"				>> "${file}"
+}
+
+function js_mkversion {
+	local vers="${1}"
+	local file="${2}"
+
+	echo "// Auto-generated version file - DO NOT EDIT"	 > "${file}"
+	echo "export const APP_VERSION = \"${vers}\";"		>> "${file}"
+}
+
+function txt_mkversion {
+	local vers="${1}"
+	local file="${2}"
+
+	echo "${vers}" > "${file}"
+}
+
+#
+# Build provenance: what is in this artifact, and was it built from committed
+# code. Deliberately a second command family rather than another version-make
+# type -- version-make-* emits the semver and nothing else, and must keep doing
+# exactly that. Here the format is still the suffix, so the two read the same:
+#
+#   version-make-txt     1.4.0+2026-09-24-22-17-12
+#   buildinfo-make-txt   that, plus commit / branch / dirty / untracked / built
+#
+# The version field carries the tag name, not the bare semver, because it is
+# the thing you paste into `git show` or `git log <prod>..<staging>`. That is
+# on purpose and is the one place the two families differ.
+#
+# Unlike version-make-*, an untagged tree is not fatal here: it reports
+# "(untagged)" and carries on, so a local build still works. Keeping an
+# untagged build off a server is the deploy gate's job, not this one's.
+#
+function buildinfo_fetch {
+	local vers="${1}"
+
+	bi_version="${vers}"
+	bi_commit="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+	bi_short="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+	bi_branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
+
+	#
+	# Tracked changes only, staged or not: `git diff --quiet HEAD`. A deploy
+	# that marks its artifacts dirty should use the same test, so the two
+	# cannot disagree.
+	#
+	if git diff --quiet HEAD 2>/dev/null ; then
+		bi_dirty="false"
+	else
+		bi_dirty="true"
+	fi
+
+	#
+	# Files git has never seen do NOT set dirty, so a brand-new script can
+	# ship inside an artifact whose tag looks perfectly clean. That is exactly
+	# the case worth surfacing, which is why it is its own field.
+	#
+	bi_untracked="$(git ls-files --others --exclude-standard 2>/dev/null | wc -l | tr -d ' ')"
+	bi_built="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+}
+
+function buildinfo_lines {
+	local dirty="no"
+	local untracked="${bi_untracked} file(s) git has never seen"
+
+	if [ "${bi_dirty}" = "true" ] ; then
+		dirty="YES -- tracked files modified at build time"
+	fi
+
+	if [ "${bi_untracked}" != "0" ] ; then
+		untracked="${untracked} -- these do not set the dirty flag"
+	fi
+
+	printf 'version    %s\n' "${bi_version}"
+	printf 'commit     %s\n' "${bi_commit}"
+	printf 'short      %s\n' "${bi_short}"
+	printf 'branch     %s\n' "${bi_branch}"
+	printf 'dirty      %s\n' "${dirty}"
+	printf 'untracked  %s\n' "${untracked}"
+	printf 'built      %s\n' "${bi_built}"
+}
+
+#
+# Plain on purpose: no chrome, no stylesheet, noindex. For people; the json
+# below is for tools.
+#
+function buildinfo_mkhtml {
+	local file="${1}"
+
+	{
+		echo '<!doctype html>'
+		echo '<meta charset="utf-8">'
+		echo '<meta name="robots" content="noindex">'
+		echo '<title>version</title>'
+		echo '<pre>'
+		buildinfo_lines
+		echo '</pre>'
+	} > "${file}"
+}
+
+function buildinfo_mktxt {
+	local file="${1}"
+
+	buildinfo_lines > "${file}"
+}
+
+#
+# The machine-readable one. Served by the site, it makes "which release is that
+# site running" answerable over http by anyone, rather than needing credentials
+# for the host -- and it reports what the site is actually serving rather than
+# what the host says it started, which is one inference closer to the truth.
+# issue-gate, issue-close and target-release read its `version`.
+#
+function buildinfo_mkjson {
+	local file="${1}"
+
+	printf '{"version":"%s","commit":"%s","short":"%s","branch":"%s","dirty":%s,"untracked":%s,"built":"%s"}\n' \
+		"${bi_version}" "${bi_commit}" "${bi_short}" "${bi_branch}" \
+		"${bi_dirty}" "${bi_untracked}" "${bi_built}" > "${file}"
+}
+
+#
+# Refusing a dirty tree is the default, and it is scoped to the commands that
+# make a claim about the repository rather than applying to every command.
+#
+# Both halves of that matter. The command that most needs the check, repo_tag,
+# pushes, so a tag cut from a dirty tree is permanent and shared the moment it
+# is made, naming a commit that does not contain the work still sitting in the
+# editor.
+#
+# But applied to every command it would stop the generators running on a dirty
+# tree too. That breaks every local build, and it is self-contradictory:
+# buildinfo reports a `dirty` field, so if the tool will not run when dirty that
+# field can never be true. A tool that reports dirtiness has to be able to run
+# while dirty.
+#
+# So: repo-tag-* and verify-tag require a clean tree. The generators do not.
+# DISALLOW_UNCOMMITTED=false still opts out of the check entirely.
+#
+function require_clean_repo {
+	local disallow_uncommitted="true"
+
+	if [ ! -z "${DISALLOW_UNCOMMITTED+x}" ] ; then
+		disallow_uncommitted="${DISALLOW_UNCOMMITTED}"
+	fi
+
+	if [ "${disallow_uncommitted}" = "true" ] ; then
+		if repo_has_changes ; then
+			fatal "repo has uncommitted changes"
+		fi
+	fi
+}
+
+function main {
+	if [ $# -lt 1 ] ; then
+		fatal "missing args"
+	fi
+
+	if [ "${1}" = "set-prerelease" ] ; then
+		shift # pop cmd
+
+		test $# -lt 1 && fatal "$0: ${cmd}: bad args: expected: ${cmd} prerelease-text"
+		prerelease_override="${1}"
+
+		shift # pop arg
+	fi
+
+	if [ $# -lt 1 ] ; then
+		fatal "missing args"
+	fi
+
+	local cmd="${1}"
+	shift
+
+	local now="$(date "+%Y-%m-%d-%H-%M-%S")"
+
+	case "${cmd}" in
+	verify-tag)
+		run require_clean_repo
+		run cinfo_fetch
+
+		#
+		# Fail if the current version is not tagged
+		#
+		if [ -z "${cinfo_tag}" ] ; then
+			fatal "Last commit (${cinfo_commit}) isn't tagged"
+		fi
+		local vers="$(cinfo_get_vers)"
+		run semver_parse "${vers}"
+		;;
+	repo-tag-*)
+		run require_clean_repo
+
+		local tagcmd="${cmd/repo-tag-/}"
+
+		run repo_tag "$@" increment-${tagcmd} set-build "${now}" || fatal "Failed to tag version"
+		;;
+	version-make-*)
+		test $# -lt 2 && fatal "$0: ${cmd}: bad args: expected: ${cmd} tool filename [...]"
+
+		local type="${cmd/version-make-/}"
+		local tool="${1}"
+		shift
+
+		local vers=""
+		if [ -z ${SEMVER+x} ] ; then
+			run cinfo_fetch
+			vers="$(cinfo_get_vers)"
+		else
+			vers="${SEMVER}"
+		fi
+
+		if [ -z "${vers}" ] ; then
+			fatal "$0: ${cmd}: no version to use"
+		fi
+
+		run semver_parse "${vers}"
+
+		while [ $# -gt 0 ] ; do
+			local filename="${1}"
+			shift
+
+			case "${type}" in
+			golang)
+				run golang_mkversion "${semver}" "${tool}" "${filename}"
+				;;
+			html)
+				run html_mkversion "${semver}" "${tool}" "${filename}"
+				;;
+			js)
+				run js_mkversion "${semver}" "${filename}"
+				;;
+			txt)
+				run txt_mkversion "${semver}" "${filename}"
+				;;
+			*)
+				fatal "${cmd}: Unknown subcmd: ${type}"
+				;;
+			esac
+		done
+		;;
+	buildinfo-make-*)
+		test $# -lt 1 && fatal "$0: ${cmd}: bad args: expected: ${cmd} filename [...]"
+
+		local type="${cmd/buildinfo-make-/}"
+
+		#
+		# No tool argument, unlike version-make-*: nothing in this output
+		# carries a tool name, and taking one we would then ignore invites
+		# the caller to believe it does something.
+		#
+		local vers=""
+		if [ -z ${SEMVER+x} ] ; then
+			run cinfo_fetch
+			vers="$(cinfo_get_vers)"
+		else
+			vers="${SEMVER}"
+		fi
+
+		#
+		# Untagged is reported, not fatal -- see the note above
+		# buildinfo_fetch. semver_parse would reject an empty string, so
+		# it is only called when there is something to parse.
+		#
+		local label="(untagged)"
+		if [ ! -z "${vers}" ] ; then
+			run semver_parse "${vers}"
+			label="release-${semver}"
+		fi
+
+		run buildinfo_fetch "${label}"
+
+		while [ $# -gt 0 ] ; do
+			local filename="${1}"
+			shift
+
+			case "${type}" in
+			html)
+				run buildinfo_mkhtml "${filename}"
+				;;
+			txt)
+				run buildinfo_mktxt "${filename}"
+				;;
+			json)
+				run buildinfo_mkjson "${filename}"
+				;;
+			*)
+				fatal "${cmd}: Unknown subcmd: ${type}"
+				;;
+			esac
+		done
+		;;
+	*)
+		fatal "Unknown cmd: ${cmd}"
+	esac
+}
+
+main "$@"

@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+# Install these tools into a project, at this checkout's version.
+#
+#   install PROJECT                 install, or update, the tools in PROJECT
+#   install --unreleased PROJECT    the same from an untagged or modified
+#                                   checkout -- for testing the tools, not for use
+#
+# PROJECT is a git repository with a release-tools.ini at its top; see
+# release-tools.ini.example. That file says where everything goes:
+#
+#   bin/*        -> install.tools-dir
+#   hooks/*      -> install.hooks-dir
+#   workflows/*  -> .github/workflows
+#
+# COPIES, NOT A LINK. The project carries the tools it runs, so a fresh clone, a
+# cloud session and a CI runner need nothing else, and nothing is fetched while
+# a build or deploy runs. The copies are recorded in
+# <install.tools-dir>/release-tools.manifest -- the version, and a digest of
+# every file -- and `release-tools check` compares them, so a copy edited in
+# place is noticed instead of quietly drifting from every other project's.
+#
+# A few settings are written into the files as they are copied, for the files
+# that must not depend on reading release-tools.ini: a git hook should never
+# fail because the settings file is broken, and a workflow should not need it to
+# know who to assign. Those are install.tools-dir, install.hooks-dir,
+# issues.assignee and staging.name. After changing one, install again; `check`
+# fails until you do.
+#
+# Files a previous install put there that this version no longer has are
+# removed. Nothing else in the project is touched, and nothing is committed.
+set -euo pipefail
+
+RT_NAME=install
+SRC=$(cd "$(dirname "$0")" && pwd)
+. "$SRC/bin/release-tools-lib.sh"
+
+UNRELEASED=
+while [ $# -gt 0 ] ; do
+    case "$1" in
+        --unreleased) UNRELEASED=1; shift ;;
+        -h|--help) rt_help; exit 0 ;;
+        -*) rt_die "unknown option $1" ;;
+        *) break ;;
+    esac
+done
+[ $# -eq 1 ] || rt_die "usage: install [--unreleased] PROJECT"
+
+#
+# Which version this is. A tag, on a clean checkout, or nothing: the manifest
+# names the version, and a name that does not describe the files is worse than
+# none.
+#
+git -C "$SRC" rev-parse --git-dir >/dev/null 2>&1 || rt_die "$SRC is not a git checkout of release-tools"
+commit=$(git -C "$SRC" rev-parse -q --verify HEAD 2>/dev/null || echo uncommitted)
+dirty=$(git -C "$SRC" status --porcelain)
+if version=$(git -C "$SRC" describe --tags --exact-match --match 'v*' HEAD 2>/dev/null) && [ -z "$dirty" ] ; then
+    :
+elif [ -n "$UNRELEASED" ] ; then
+    version=unreleased
+    [ -z "$dirty" ] || commit="$commit-modified"
+else
+    rt_die "this checkout is not a tagged release${dirty:+ (it has uncommitted changes)}.
+         Check out a release tag first (git checkout v1.0.0), or pass --unreleased
+         to install it anyway for testing."
+fi
+
+PROJECT=$(cd "$1" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null) \
+    || rt_die "$1 is not inside a git repository"
+[ "$PROJECT" != "$(git -C "$SRC" rev-parse --show-toplevel)" ] \
+    || rt_die "that is the release-tools repository itself; give the project to install into"
+
+rt_load_config "$PROJECT"
+cd "$PROJECT"
+
+MANIFEST="$RT_tools_dir/release-tools.manifest"
+
+sed_value() {   # escape a value for the right-hand side of s|...|...|
+    printf '%s' "$1" | sed 's/[\\|&]/\\&/g'
+}
+SUBST="s|@@TOOLS_DIR@@|$(sed_value "$RT_tools_dir")|g
+s|@@HOOKS_DIR@@|$(sed_value "$RT_hooks_dir")|g
+s|@@ASSIGNEE@@|$(sed_value "$RT_assignee")|g
+s|@@STAGING_NAME@@|$(sed_value "$RT_staging_name")|g"
+
+#
+# What goes where. Listed here, not globbed at the destination, so the manifest
+# is exactly this install's files and nothing the project put there itself.
+#
+plan=""
+for f in "$SRC"/bin/* ; do
+    case "$f" in *.sh) mode=644 ;; *) mode=755 ;; esac
+    plan="$plan$RT_tools_dir/${f##*/} $mode $f
+"
+done
+for f in "$SRC"/hooks/* ; do
+    plan="$plan$RT_hooks_dir/${f##*/} 755 $f
+"
+done
+for f in "$SRC"/workflows/* ; do
+    plan="$plan.github/workflows/${f##*/} 644 $f
+"
+done
+
+old_files=""
+[ ! -f "$MANIFEST" ] || old_files=$(awk '$1 == "file" { print $2 }' "$MANIFEST")
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+new_manifest="$tmp/manifest"
+{
+    echo "# Written by release-tools install. Do not edit: install again instead."
+    echo "version $version"
+    echo "commit $commit"
+    printf 'install.tools-dir=%s\ninstall.hooks-dir=%s\nissues.assignee=%s\nstaging.name=%s\n' \
+        "$RT_tools_dir" "$RT_hooks_dir" "$RT_assignee" "$RT_staging_name" \
+        | rt_sha256 - | sed 's/^/settings /'
+} > "$new_manifest"
+
+#
+# Render everything first and check it, then put it in place: a template left
+# with a placeholder in it stops the install before any file has changed.
+#
+while read -r dest mode src ; do
+    [ -n "$dest" ] || continue
+    out="$tmp/files/$dest"
+    mkdir -p "$(dirname "$out")"
+    sed -e "$SUBST" "$src" > "$out"
+    if grep -n '@@[A-Z_]*@@' "$out" >&2 ; then
+        rt_die "${src#$SRC/} has a placeholder install does not fill in"
+    fi
+    chmod "$mode" "$out"
+done <<EOF
+$plan
+EOF
+
+echo "release-tools $version -> $PROJECT"
+while read -r dest mode src ; do
+    [ -n "$dest" ] || continue
+    out="$tmp/files/$dest"
+    if [ ! -e "$dest" ] ; then
+        what="added"
+    elif cmp -s "$out" "$dest" ; then
+        what=""
+    elif printf '%s\n' "$old_files" | grep -qxF "$dest" ; then
+        what="updated"
+    else
+        what="replaced"
+    fi
+    mkdir -p "$(dirname "$dest")"
+    cp "$out" "$dest"
+    chmod "$mode" "$dest"
+    printf 'file %s %s\n' "$dest" "$(rt_sha256 "$dest")" >> "$new_manifest"
+    case "$what" in
+        "")        ;;
+        replaced*) printf '  %-8s %s  (it was not installed by release-tools)\n' replaced "$dest" ;;
+        *)         printf '  %-8s %s\n' "$what" "$dest" ;;
+    esac
+done <<EOF
+$plan
+EOF
+
+for old in $old_files ; do
+    awk -v p="$old" '$1 == "file" && $2 == p { found = 1 } END { exit !found }' "$new_manifest" && continue
+    if [ -f "$old" ] ; then
+        rm -f "$old"
+        printf '  %-8s %s\n' removed "$old"
+    fi
+done
+
+cp "$new_manifest" "$MANIFEST"
+echo "  manifest $MANIFEST"
+echo
+echo "Next, once per clone:   git config core.hooksPath $RT_hooks_dir"
+echo "Check it at any time:   $RT_tools_dir/release-tools check"

@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# The settings, and the installation, from outside the tools.
+#
+#   release-tools config SECTION.KEY         print one setting
+#   release-tools serving staging|production what that environment reports it is serving
+#   release-tools check                      settings complete, installed files unchanged
+#
+# `config` and `serving` exist for the project's own Makefile and workflows, so
+# that a value such as the production address is written once, in
+# release-tools.ini, and not again wherever something needs it. Both check the
+# whole settings file first, like every other tool.
+#
+# `check` is for the project's lint. The tools are copies, installed at a
+# tagged version by `install` in the release-tools repository, which records
+# each file's digest in the manifest next to them. A copy edited in place is how
+# two projects' versions of one tool drift apart, so `check` fails if any
+# installed file differs from what was installed, or if a setting that install
+# wrote into the files (install.tools-dir, install.hooks-dir, issues.assignee,
+# staging.name) has changed since. The fix in either case is to install again,
+# after making the change in the release-tools repository if it was a change to
+# a tool.
+#
+# Settings: all of them. Reasons: DECISIONS.md in the release-tools repository.
+set -euo pipefail
+
+. "$(dirname "$0")/release-tools-lib.sh"
+
+usage() { rt_help | sed -n '3,5p' >&2; exit 2; }
+
+case "${1:-}" in
+    -h|--help) rt_help; exit 0 ;;
+    config|serving|check) ;;
+    *) usage ;;
+esac
+
+rt_init
+
+case "$1" in
+config)
+    [ $# -eq 2 ] || usage
+    var=RT_$(rt_setting_var "$2") || rt_die "no setting named '$2'"
+    printf '%s\n' "${!var}"
+    ;;
+
+serving)
+    [ $# -eq 2 ] || usage
+    rt_need curl jq
+    rt_serving "$2"
+    ;;
+
+check)
+    [ $# -eq 1 ] || usage
+    manifest="$RT_tools_dir/release-tools.manifest"
+    [ -f "$manifest" ] || rt_die "no $manifest -- the tools were not installed by release-tools' install"
+
+    bad=0
+    version=$(awk '$1 == "version" { print $2 }' "$manifest")
+    want_settings=$(awk '$1 == "settings" { print $2 }' "$manifest")
+    have_settings=$(printf 'install.tools-dir=%s\ninstall.hooks-dir=%s\nissues.assignee=%s\nstaging.name=%s\n' \
+        "$RT_tools_dir" "$RT_hooks_dir" "$RT_assignee" "$RT_staging_name" | rt_sha256 -)
+    if [ "$want_settings" != "$have_settings" ] ; then
+        echo "release-tools: install.tools-dir, install.hooks-dir, issues.assignee or staging.name" >&2
+        echo "               changed since the install" >&2
+        bad=1
+    fi
+
+    while read -r kind path digest ; do
+        [ "$kind" = file ] || continue
+        if [ ! -f "$path" ] ; then
+            echo "release-tools: missing: $path" >&2; bad=1; continue
+        fi
+        [ "$(rt_sha256 "$path")" = "$digest" ] || {
+            echo "release-tools: changed since the install: $path" >&2; bad=1; }
+    done < "$manifest"
+
+    if [ "$bad" != 0 ] ; then
+        echo "release-tools: these files are installed copies of release-tools $version." >&2
+        echo "               Change a tool in the release-tools repository, then install" >&2
+        echo "               again; after changing a setting above, just install again." >&2
+        exit 1
+    fi
+    echo "release-tools $version: settings complete, installed files unchanged"
+    ;;
+esac

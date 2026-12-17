@@ -1,0 +1,38 @@
+# The tests, on every push and pull request: on Linux with current bash, and
+# on macOS with the bash 3.2 it ships as /bin/bash, which the tools are written
+# to run on.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      # The tools are run by their #!/usr/bin/env bash line, so the bash that
+      # comes first on PATH is the one tested. On macOS put Apple's 3.2 there,
+      # ahead of any newer one the runner image installed.
+      - name: Use bash 3.2 on macOS
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p "$RUNNER_TEMP/bash32"
+          ln -s /bin/bash "$RUNNER_TEMP/bash32/bash"
+          echo "$RUNNER_TEMP/bash32" >> "$GITHUB_PATH"
+
+      - name: Run the tests
+        run: |
+          bash --version | head -1
+          tests/run

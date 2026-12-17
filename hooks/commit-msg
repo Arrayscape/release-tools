@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Refuse a commit message that would make GitHub close an issue.
+#
+# GitHub closes an issue the moment a commit whose message says "Closes #12"
+# reaches the default branch. There is no setting to turn that off -- not on
+# the repository, not on the organisation -- so the only place it can be
+# stopped is here, before the words are written.
+#
+# Closed would then mean "somebody wrote some code": the issue reads as done
+# before the change is released, deployed or seen by anyone. With the release
+# tools, an issue closes when the promotion puts its verified fix live, and
+# that only means something if nothing else closes it first.
+#
+# Say `See #12` or `refs #12` instead -- those link without closing -- and
+# record the fix with `@@TOOLS_DIR@@/fixes 12`, which tags the commit and leaves
+# the gate to insist on a release and a verification before anything counts as
+# finished.
+#
+# `git commit --no-verify` still bypasses this, deliberately: a hook should not
+# be able to trap someone who knows what they are doing.
+#
+# Installed by release-tools; change it there, not here.
+set -euo pipefail
+
+msg_file="$1"
+
+# GitHub's full keyword list, each only closing when followed by #N or an
+# issue URL. Bare "fixes" is fine and common ("the five staging fixes"), as is
+# a tag name like fixes/44 -- neither closes anything.
+KEYWORDS='close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved'
+PATTERN="(^|[^[:alnum:]_/-])(${KEYWORDS})([[:space:]]*:)?[[:space:]]+(#[0-9]+|https?://github\.com/[^[:space:]]+/issues/[0-9]+)"
+
+# Comment lines are stripped by git before the message is used, so a mention
+# inside one cannot close anything and must not be rejected.
+body=$(grep -v '^[[:space:]]*#' "$msg_file" || true)
+
+if printf '%s' "$body" | grep -qiE "$PATTERN" ; then
+    hits=$(printf '%s' "$body" | grep -inE "$PATTERN" || true)
+    cat >&2 <<EOF
+
+commit-msg: this message would close a GitHub issue on push.
+
+$(printf '%s\n' "$hits" | sed 's/^/    /')
+
+GitHub acts on those words as soon as the commit reaches the default branch,
+which marks the issue done before the change has been released, deployed or
+seen by anyone.
+
+  * to link without closing:  See #12   or   refs #12
+  * to record an actual fix:  @@TOOLS_DIR@@/fixes 12
+
+  (fixes tags the commit; the promotion that puts it live, verified, closes
+   the issue.)
+
+Deliberate and you know why? git commit --no-verify
+
+EOF
+    exit 1
+fi

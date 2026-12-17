@@ -1,0 +1,221 @@
+# Record that a commit finishes an issue, from a button.
+#
+# The fixes/N and partial/N tags are the record the release process runs on:
+# issue-sync derives which release contains each fix from them, issue-gate
+# decides from them who has to verify what before a promotion, and issue-close
+# closes a fixes/N when the promotion puts it live. An untagged fix is
+# therefore invisible -- it ships, nobody is asked to check it, and its issue
+# stays open with no record of why.
+#
+# WHY THIS NEEDS A BUTTON AT ALL. `fixes` pushes the tag itself, which is enough
+# from a laptop and can be impossible from a browser. A Claude Code session on
+# the web reaches GitHub through a proxy that allows branch pushes, including to
+# main, and refuses tag pushes with a bare HTTP 403 -- so someone working there
+# could commit and deploy but not record what they had fixed, which is half the
+# process. A runner has no such limit.
+#
+# WHY IT IS ITS OWN WORKFLOW and not another input on the deploy:
+#
+#   * One press, one thing. A mistyped issue number fails here in seconds
+#     instead of minutes into a build.
+#   * It is also the repair tool. A fix that shipped untagged can be recorded
+#     afterwards -- the tags are the only source issue-sync reads, so a late
+#     tag is picked up by the next deploy's sync.
+#   * It cannot deploy. See below.
+#
+# WHAT THIS CREDENTIAL CAN DO. `contents: write` to push one tag, `issues: read`
+# so the issue number can be checked. No deploy credential, no App token. The
+# worst a misuse achieves is a wrong tag on a commit, which a second press with
+# "the tag already exists" ticked undoes.
+#
+# IT RUNS `fixes` rather than reimplementing it in YAML. The checks are the
+# reason that tool exists: the issue must exist and not be a pull request, the
+# commit must already be on the remote so it cannot be rewritten out from under
+# the tag, and one issue gets one tag. A hand-rolled `git tag` in a workflow
+# step would have none of that and would look identical afterwards.
+#
+# Installed by release-tools; change it there, not here.
+name: Record a fix
+
+run-name: Record a fix · #${{ inputs.issue }} ${{ inputs.kind }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "Issue number this commit finishes (just the number)"
+        required: true
+
+      # The explanation is IN the option because a GitHub choice input has no
+      # separate label and value: what the dropdown shows is the string the
+      # workflow receives. The keyword comes first so the job can cut it back
+      # off.
+      kind:
+        description: "Is the issue finished, or did part of its work ship?"
+        type: choice
+        default: "fixes   — the issue is done"
+        options:
+          - "fixes   — the issue is done"
+          - "partial — some work shipped, the issue stays open"
+
+      commit:
+        description: "Commit to tag (blank = the newest commit on main)"
+        required: false
+        default: ""
+
+      # `fixes` refuses to move an existing tag without -f, because re-fixing an
+      # issue in a later release should be deliberate rather than a side effect
+      # of pressing the same button twice. Without this input the button could
+      # not do what the tool can, and its own error message would name a flag
+      # nobody could pass.
+      move:
+        description: "The tag already exists and should move to this commit"
+        type: boolean
+        default: false
+
+# No concurrency group. Two presses for different issues touch different refs
+# and cannot race; two for the SAME issue are either identical -- in which case
+# `fixes` says "already points at" and stops -- or a deliberate move, which is
+# the last one pressed either way.
+
+permissions:
+  contents: write   # push the one tag
+  issues: read      # check the issue exists and is not a pull request
+
+jobs:
+  record:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: What was asked for
+        id: plan
+        env:
+          CHOICE: ${{ inputs.kind }}
+          ISSUE:  ${{ inputs.issue }}
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          kind=${CHOICE%% *}
+          case "$kind" in
+              fixes|partial) ;;
+              *) echo "::error::unrecognised choice: $CHOICE"; exit 1 ;;
+          esac
+
+          # Checked here rather than left to the script, so a typo in the one
+          # required field fails before the checkout rather than after it.
+          # `#12`, `12 ` and `issue 12` are all things a person types.
+          issue=$(printf '%s' "$ISSUE" | tr -d '#[:space:]')
+          case "$issue" in
+              ''|*[!0-9]*)
+                  echo "::error::'$ISSUE' is not an issue number -- give just the digits, like 12"
+                  exit 1 ;;
+          esac
+
+          # Blank, or a hex sha. Not a branch or tag name: this button tags a
+          # specific commit somebody has in front of them, and accepting a
+          # moving name would let the record mean something different later.
+          # It is also an input that ends up next to a command, and the
+          # narrowest shape that does the job is the one to accept.
+          commit=$(printf '%s' "$COMMIT" | tr -d '[:space:]')
+          case "$commit" in
+              "") ;;
+              *[!0-9a-fA-F]*|?|??|???|????|?????|??????)
+                  echo "::error::'$COMMIT' is not a commit id -- paste the full or short sha, or leave it blank for the newest commit on main"
+                  exit 1 ;;
+          esac
+
+          echo "kind=$kind"   >> "$GITHUB_OUTPUT"
+          echo "issue=$issue" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "tag=$kind/$issue" >> "$GITHUB_OUTPUT"
+          echo "recording $kind/$issue"
+
+      # ref: main explicitly: dispatching is allowed from any branch, and a tag
+      # is a claim about what is released, which only main can be.
+      # fetch-depth 0 plus the tags because `fixes` asks whether the commit is
+      # on the remote and whether the issue already has a tag, and both are
+      # questions about the whole ref graph.
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 0
+          fetch-tags: true
+
+      # No git identity is set, and none is needed: these are lightweight
+      # tags, which are a ref and not an object, so there is no author or
+      # committer to record. Who pressed the button is in the run's own
+      # record, which is the honest place for it.
+      - name: Tag it
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KIND:   ${{ steps.plan.outputs.kind }}
+          ISSUE:  ${{ steps.plan.outputs.issue }}
+          COMMIT: ${{ steps.plan.outputs.commit }}
+          MOVE:   ${{ inputs.move }}
+        run: |
+          # An array, and every value through env rather than pasted into the
+          # command line: both are validated above, and one of them is free
+          # text, which is reason enough on its own.
+          args=()
+          [ "$KIND" != partial ] || args+=(--partial)
+          [ "$MOVE" != true ]    || args+=(-f)
+
+          # -y because there is no terminal to confirm at. The confirmation
+          # that matters -- reading the issue title against the commit subject
+          # -- still happens, in the log and in the summary below.
+          @@TOOLS_DIR@@/fixes "${args[@]}" -y "$ISSUE" ${COMMIT:+"$COMMIT"}
+
+      # The tag is only real once it is on the remote. A runner is thrown
+      # away, so a tag that failed to push leaves nothing behind -- which is
+      # the right outcome, but it means "the step passed" is not the same
+      # claim as "the record exists". Ask the remote.
+      - name: Confirm GitHub has it
+        id: confirm
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG:   ${{ steps.plan.outputs.tag }}
+          ISSUE: ${{ steps.plan.outputs.issue }}
+        run: |
+          tag=$TAG
+          sha=$(git ls-remote --tags origin "refs/tags/$tag" | awk 'NR==1{print $1}')
+          [ -n "$sha" ] || { echo "::error::$tag is not on the remote"; exit 1; }
+
+          short=${sha:0:7}
+          subject=$(git log -1 --format=%s "$sha")
+          title=$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE" --jq .title)
+
+          echo "short=$short" >> "$GITHUB_OUTPUT"
+
+          # The summary, not just the log: the one thing whoever pressed this
+          # has to check is that the issue title and the commit subject
+          # describe the same work. No validation can do that for them.
+          {
+            echo "## Recorded"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| issue | #$ISSUE — $title |"
+            echo "| commit | \`$short\` — $subject |"
+            echo "| tag | \`$tag\` |"
+            echo
+            echo "**Do those two lines describe the same work?** If they do not, press"
+            echo "this button again with the right issue or commit and tick *the tag"
+            echo "already exists*. Nothing has been deployed either way."
+            echo
+            echo "Next: **Deploy @@STAGING_NAME@@**, which records this fix into the release"
+            echo "it builds. Until then the issue has a tag and no release."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Why it stopped
+        if: failure()
+        run: |
+          {
+            echo "## Nothing was recorded"
+            echo
+            echo "No tag reached GitHub, nothing was deployed, and both sites are"
+            echo "serving exactly what they were serving before. The step log above"
+            echo "says which check refused it; the usual causes are a wrong issue"
+            echo "number, a commit that is not on \`main\` yet, or a tag that already"
+            echo "exists on that issue — for the last one, press the button again and"
+            echo "tick *the tag already exists*."
+          } >> "$GITHUB_STEP_SUMMARY"

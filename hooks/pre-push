@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Last line of defence: refuse to push a commit that would close an issue, or
+# one authored by the assistant.
+#
+# The commit-msg and pre-commit hooks stop these being written, but only for
+# commits made after the hooks were enabled, and only in a clone that has them
+# enabled -- and a fresh clone does not. The close itself happens at PUSH,
+# which is the moment GitHub reads the message, so this checks what is
+# actually about to leave.
+#
+# Same rules, same escape hatch: git push --no-verify.
+#
+# Installed by release-tools; change it there, not here.
+set -euo pipefail
+
+KEYWORDS='close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved'
+PATTERN="(^|[^[:alnum:]_/-])(${KEYWORDS})([[:space:]]*:)?[[:space:]]+(#[0-9]+|https?://github\.com/[^[:space:]]+/issues/[0-9]+)"
+ZERO='0000000000000000000000000000000000000000'
+
+bad=0
+bad_author=0
+while read -r _local_ref local_sha _remote_ref remote_sha ; do
+    [ "$local_sha" = "$ZERO" ] && continue          # deleting a ref
+
+    if [ "$remote_sha" = "$ZERO" ] ; then
+        # New branch: check only what it adds over any existing remote branch,
+        # so pushing a branch does not re-litigate the whole history.
+        range=$(git rev-list "$local_sha" --not --remotes 2>/dev/null || true)
+    else
+        range=$(git rev-list "${remote_sha}..${local_sha}" 2>/dev/null || true)
+    fi
+    [ -n "$range" ] || continue
+
+    for sha in $range ; do
+        case "$(git log -1 --format=%ae "$sha")" in
+            *@anthropic.com|*@users.noreply.anthropic.com)
+                if [ "$bad_author" -eq 0 ] ; then
+                    echo >&2
+                    echo "pre-push: these commits are authored by the assistant, not by you." >&2
+                    echo >&2
+                fi
+                bad_author=1
+                echo "  $(git log -1 --format='%h %an <%ae>  %s' "$sha")" >&2 ;;
+        esac
+
+        body=$(git log -1 --format=%B "$sha" | grep -v '^[[:space:]]*#' || true)
+        if printf '%s' "$body" | grep -qiE "$PATTERN" ; then
+            if [ "$bad" -eq 0 ] ; then
+                echo >&2
+                echo "pre-push: these commits would close a GitHub issue on arrival." >&2
+                echo >&2
+            fi
+            bad=1
+            echo "  $(git log -1 --format='%h %s' "$sha")" >&2
+            printf '%s' "$body" | grep -inE "$PATTERN" | sed 's/^/      /' >&2
+        fi
+    done
+done
+
+if [ "$bad_author" -ne 0 ] ; then
+    cat >&2 <<'EOF'
+
+The author field says who decided the change, which is the person directing
+the work -- see @@HOOKS_DIR@@/pre-commit for the whole argument. The
+assistant's part belongs in a trailer.
+
+Already committed? The author can be rewritten before it is published:
+
+    git config user.name  "Your Full Name"
+    git config user.email "you@example.com"
+    git rebase -i --exec 'git commit --amend --no-edit --reset-author' <before them>
+
+For the newest commit alone:
+
+    git commit --amend --no-edit --reset-author
+
+Deliberate? git push --no-verify
+
+EOF
+    exit 1
+fi
+
+if [ "$bad" -ne 0 ] ; then
+    cat >&2 <<'EOF'
+
+GitHub closes an issue as soon as a commit saying so reaches the default
+branch, which marks it done before the change has been released, deployed or
+seen by anyone.
+
+Already committed? Reword before pushing:
+
+    git rebase -i <before the commit>     # or: git commit --amend
+
+Use `See #12` / `refs #12` to link, and `@@TOOLS_DIR@@/fixes 12` to record that
+a commit fixes an issue.
+
+Deliberate? git push --no-verify
+
+EOF
+    exit 1
+fi

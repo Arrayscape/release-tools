@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+# Say which check failed, in the part of the GitHub page people actually read.
+#
+#   ci-explain LOGFILE SITE STEP
+#
+# LOGFILE is the failed step's output, saved with tee. SITE is what the run was
+# pointed at, in the words its readers use (staging.name or production.name).
+# STEP is the display name of the workflow step that holds the log, so the
+# panel can say where to look.
+#
+# When a `run:` step exits non-zero, the annotation GitHub writes by itself is
+#
+#     Process completed with exit code 2.
+#
+# which names neither the check that failed nor what state the site is in, and
+# the line that mattered is usually hundreds of lines up inside a collapsed
+# step. For whoever owns the site that is not a diagnosis, it is a red circle
+# and a phone call. This turns the same log into one annotation and a markdown
+# panel at the top of the run page.
+#
+# IT ANSWERS "IS THE SITE BROKEN" FIRST, because that is the actual question and
+# the answer is usually no. A deploy should swap the site only after the new
+# version has passed its checks, so most failures happen before the swap, where
+# nothing changed. To tell the two apart, the deploy prints deploy.live-marker
+# (after any leading spaces) once the new version has answered a real request:
+# its presence in the log means the new version is live, its absence means the
+# old one still is. A deploy that never prints it is always reported as
+# unchanged, so the marker has to be printed only when that is true.
+#
+# The failures themselves: any line of the form `[FAIL] ...`, which is the
+# convention for a failed check; otherwise the last lines of the log, since
+# whatever stopped a run usually ends with its own explanation.
+#
+# ONE ANNOTATION, NOT ONE PER LINE. GitHub gives every ::error:: its own row
+# and lists them newest-first, so N errors arrive as N rows in reverse. %0A is
+# the line break within a single annotation.
+#
+# NEVER THE REASON A RUN LOOKS WORSE. It runs only after something has already
+# failed, so it exits 0 on anything it cannot make sense of: a missing log, an
+# empty one, a shape it does not recognise, an unreadable settings file. Losing
+# the explanation is a bad afternoon; a second failure stacked on the first is a
+# wild goose chase.
+#
+# Settings: deploy.live-marker, issues.verified-field. Reasons: DECISIONS.md in
+# the release-tools repository.
+set -euo pipefail
+
+. "$(dirname "$0")/release-tools-lib.sh"
+
+case "${1:-}" in -h|--help) rt_help; exit 0 ;; esac
+
+log=${1:?usage: ci-explain LOGFILE SITE STEP}
+site=${2:?usage: ci-explain LOGFILE SITE STEP}
+step=${3:-the failed step}
+
+[ -s "$log" ] || { echo "ci-explain: nothing to read at $log" >&2; exit 0; }
+
+# The log path is the caller's, relative to where they ran this; rt_init moves
+# to the top of the repository, so pin it down first.
+case "$log" in /*) ;; *) log="$PWD/$log" ;; esac
+
+if ! ( rt_init ) ; then
+    echo "ci-explain: cannot read the settings, so no explanation -- see above" >&2
+    exit 0
+fi
+rt_init
+
+# Written to the step's own stdout when not on a runner, so this is testable
+# from a laptop against a saved log.
+summary=${GITHUB_STEP_SUMMARY:-/dev/stdout}
+
+# Where in the chain make gave up. `make: *** [Makefile:1443: deploy-staging]
+# Error 1` -- the target name is worth more to a reader than the exit code.
+target=$(grep -o 'make: \*\*\* \[[^]]*\]' "$log" | tail -1 | sed 's/.*: //; s/\]$//' || true)
+
+# The structured failures: `  [FAIL] ...` from any check.
+lines=$(sed -n 's/^[[:space:]]*\(\[FAIL\].*\)/\1/p' "$log" || true)
+
+if [ -n "$lines" ] ; then
+    kind="here is what failed"
+    Kind="Here is what failed"
+else
+    # Something that is not a check: a build error, a refusal from issue-gate,
+    # a server that would not answer. Those all end with their explanation, so
+    # the tail is the explanation. make's own two lines are dropped -- the
+    # target is reported separately and `Error 1` is noise.
+    lines=$(grep -v '^[[:space:]]*$' "$log" \
+            | grep -v '^make\(\[[0-9]*\]\)\?: ' \
+            | grep -v '^##\[' \
+            | tail -12 || true)
+    kind="here are the last lines before it stopped"
+    Kind="Here are the last lines before it stopped"
+fi
+
+[ -n "$lines" ] || exit 0
+
+# A plain prefix match after leading whitespace, not a regex: the marker is a
+# setting, and a setting should not have to be escaped.
+if awk -v m="$RT_live_marker" '{ sub(/^[[:space:]]+/, "") } index($0, m) == 1 { found = 1; exit } END { exit !found }' "$log" ; then
+    state="**$site is serving the new version.** The swap completed and the
+new version answered a real request; this failed after that point."
+else
+    state="**$site was not changed.** Whatever was live before this run is
+still live."
+fi
+
+# Promoting is not deploying, and the person reading this knows the difference
+# by the button they pressed rather than by the target name.
+case "$target" in
+    *promote*) noun="The promotion" ; tnoun="Promote" ;;
+    *)         noun="The deploy"    ; tnoun="Deploy"  ;;
+esac
+
+# ---- the annotation -------------------------------------------------------
+#
+# Three lines at most. It is a strip in a page, not the report; the panel below
+# carries the rest, and an annotation long enough to need scrolling is one
+# nobody reads.
+#
+# From the END when these are a tail, because the last thing a failing run
+# said is the closest thing it has to an explanation -- the first lines of a
+# twelve-line window are whatever it happened to be doing twelve lines ago.
+# The [FAIL] list reads the other way round: the first failure is the one that
+# matters and the rest are often consequences.
+n=$(printf '%s\n' "$lines" | wc -l | tr -d ' ')
+if [ "$kind" = "here is what failed" ] ; then
+    body=$(printf '%s\n' "$lines" | head -3)
+    more="in the summary at the top of this page"
+else
+    body=$(printf '%s\n' "$lines" | tail -3)
+    more="before them, in the summary at the top of this page"
+fi
+[ "$n" -le 3 ] || body=$(printf '... and %s more %s\n%s' "$((n - 3))" "$more" "$body")
+
+# %25 FIRST: escaping the percent after inserting %0A would escape the escapes.
+# The title has its own rule -- a comma ends it, since GitHub parses the
+# properties as key=value pairs.
+esc=$(printf '%s\n%s\n' "$body" "$(printf '%s' "$state" | tr '\n' ' ' | sed 's/\*\*//g')" \
+      | sed 's/%/%25/g; s/\r/%0D/g' \
+      | awk '{ printf "%s%s", sep, $0; sep = "%0A" }')
+title="$tnoun failed${target:+ at $target}"
+echo "::error title=$(printf '%s' "$title" | tr ',' ' ')::$esc"
+
+# ---- the panel ------------------------------------------------------------
+#
+# $GITHUB_STEP_SUMMARY renders as markdown at the TOP of the run page, which is
+# where someone following a notification actually lands.
+
+# The one failure that is the reader's own to clear rather than an engineer's.
+# issue-gate refusing is the most likely way a promote stops, and telling
+# someone to forward a link when the remedy is a field they own would be the
+# opposite of the point of this file.
+if grep -q 'still outstanding:' "$log" ; then
+    next="Each issue listed needs its \`$RT_verified_field\` field set to the build
+it was checked in, and then this button pressed again. Nothing is wrong with
+the site -- the gate is asking whether anybody looked."
+else
+    next="Nothing here is fixable from this page: send this run's link on."
+fi
+
+{
+    echo "## $noun did not finish"
+    echo
+    echo "$state"
+    echo
+    [ -z "$target" ] || echo "It stopped in \`$target\`, and $kind:"
+    [ -n "$target" ] || echo "$Kind:"
+    echo
+    echo '```'
+    printf '%s\n' "$lines"
+    echo '```'
+    echo
+    echo "The whole log is in the failed step below, under _${step}_."
+    echo "$next"
+} >> "$summary"
