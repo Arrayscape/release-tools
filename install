@@ -60,7 +60,7 @@ elif [ -n "$UNRELEASED" ] ; then
     [ -z "$dirty" ] || commit="$commit-modified"
 else
     rt_die "this checkout is not a tagged release${dirty:+ (it has uncommitted changes)}.
-         Check out a release tag first (git checkout v1.0.0), or pass --unreleased
+         Check out a release tag first (git checkout v0.1.0), or pass --unreleased
          to install it anyway for testing."
 fi
 

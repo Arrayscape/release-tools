@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Run the tests on Debian, in Docker: Linux, GNU tools and a current bash, where
+# tests/run on a Mac covers bash 3.2 and the BSD tools.
+#
+# Builds the image from tests/Dockerfile (cached after the first time), copies
+# this checkout into a container with no network, as it stands, uncommitted
+# changes included, and runs tests/run there. Nothing on the host changes.
+#
+# usage: tests/in-docker
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+image=release-tools-tests
+docker build -q -t "$image" -f tests/Dockerfile tests >/dev/null
+docker run --rm --network none -v "$PWD:/src:ro" "$image" \
+    bash -c 'cp -r /src /work && cd /work && bash --version | head -1 && tests/run'

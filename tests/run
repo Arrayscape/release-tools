@@ -2,7 +2,8 @@
 # Run every test, each in its own scratch directory. Exits non-zero if any fail.
 #
 # Needs bash, git and jq; the two tests that only make sense with gh installed
-# skip themselves without it. Nothing touches the network.
+# skip themselves without it. Nothing touches the network. On a Mac this tests
+# bash 3.2; tests/in-docker runs the same on Debian.
 set -u
 cd "$(dirname "$0")"
 

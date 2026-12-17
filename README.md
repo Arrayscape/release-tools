@@ -63,7 +63,7 @@ You need bash 3.2 or later, git, jq, curl, and the GitHub CLI (`gh`), signed in.
 2. From a checkout of this repository at a release tag:
 
        git clone https://github.com/Arrayscape/release-tools
-       cd release-tools && git checkout v1.0.0
+       cd release-tools && git checkout v0.1.0
        ./install /path/to/your/project
 
    That copies the tools into `<install.tools-dir>`, the hooks into
@@ -77,11 +77,13 @@ You need bash 3.2 or later, git, jq, curl, and the GitHub CLI (`gh`), signed in.
    lint. It fails if an installed file has been edited, or if a setting that
    was written into the files has changed since the install.
 
-To update, install again from a newer tag. A Makefile target keeps the version
-in one place:
+To update, install again from a newer tag. Versions follow semantic
+versioning, and while the major version is 0 any release may change a setting
+or a command, so read what changed before updating. A Makefile target keeps
+the version in one place:
 
 ```make
-RELEASE_TOOLS_VERSION = v1.0.0
+RELEASE_TOOLS_VERSION = v0.1.0
 
 release-tools:
 	@tmp=$$(mktemp -d) && \
@@ -139,9 +141,13 @@ tools treat as "not reporting a release".
 
 ## Developing
 
-`tests/run` runs everything, on bash 3.2 as well as current bash; nothing in it
-touches the network. Releases of this repository are tags `vMAJOR.MINOR.PATCH`,
-and `install` refuses to install anything else unless given `--unreleased`.
+`tests/run` runs every test. On a Mac that means bash 3.2 and the BSD tools,
+the oldest the tools support. `tests/in-docker` runs the same tests on Debian,
+in Docker, for Linux, the GNU tools and a current bash. Nothing in either
+touches the network.
+
+Releases of this repository are tags `vMAJOR.MINOR.PATCH`, and `install`
+refuses to install anything else unless given `--unreleased`.
 
 ## License
 
