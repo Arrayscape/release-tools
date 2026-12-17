@@ -2,15 +2,42 @@
 # Run the tests on Debian, in Docker: Linux, GNU tools and a current bash, where
 # tests/run on a Mac covers bash 3.2 and the BSD tools.
 #
-# Builds the image from tests/Dockerfile (cached after the first time), copies
-# this checkout into a container with no network, as it stands, uncommitted
-# changes included, and runs tests/run there. Nothing on the host changes.
+# It leaves nothing behind in Docker. A throwaway container from the Debian
+# image installs what the tools need (about 35 MB from Debian's mirrors, every
+# run), is then cut off from the network, copies this checkout in as it stands,
+# uncommitted changes included, and runs tests/run. The container is removed
+# however the run ends, and so is the Debian image if this run is what pulled
+# it. Nothing on the host changes.
 #
 # usage: tests/in-docker
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-image=release-tools-tests
-docker build -q -t "$image" -f tests/Dockerfile tests >/dev/null
-docker run --rm --network none -v "$PWD:/src:ro" "$image" \
-    bash -c 'cp -r /src /work && cd /work && bash --version | head -1 && tests/run'
+image=debian:trixie-slim
+name=release-tools-tests-$$
+# An image already here is used as it is, on its own platform: pulling another
+# platform's build would replace it under the same tag. One that is not here is
+# pulled for this machine, and removed again at the end.
+if platform=$(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$image" 2>/dev/null) ; then
+    pulled=
+else
+    platform= pulled=1
+fi
+
+cleanup() {
+    local rc=$?
+    docker rm -f "$name" >/dev/null 2>&1 || true
+    [ -z "$pulled" ] || docker image rm "$image" >/dev/null 2>&1 || true
+    exit $rc
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+docker run -d --name "$name" ${platform:+--platform "$platform"} -e DEBIAN_FRONTEND=noninteractive \
+    -v "$PWD:/src:ro" "$image" sleep infinity >/dev/null
+docker exec "$name" sh -c 'apt-get update -qq && apt-get install -y -qq \
+    --no-install-recommends bash ca-certificates curl gh git jq >/dev/null'
+
+# The tests must not need the network, so they do not get it.
+docker network disconnect bridge "$name"
+docker exec "$name" bash -c 'cp -r /src /work && cd /work && bash --version | head -1 && tests/run'

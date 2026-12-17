@@ -143,8 +143,9 @@ tools treat as "not reporting a release".
 
 `tests/run` runs every test. On a Mac that means bash 3.2 and the BSD tools,
 the oldest the tools support. `tests/in-docker` runs the same tests on Debian,
-in Docker, for Linux, the GNU tools and a current bash. Nothing in either
-touches the network.
+in a throwaway Docker container, for Linux, the GNU tools and a current bash,
+and leaves nothing behind in Docker. The tests never touch the network;
+`tests/in-docker` cuts the container off before running them.
 
 Releases of this repository are tags `vMAJOR.MINOR.PATCH`, and `install`
 refuses to install anything else unless given `--unreleased`.
