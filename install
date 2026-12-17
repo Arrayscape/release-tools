@@ -53,14 +53,14 @@ done
 git -C "$SRC" rev-parse --git-dir >/dev/null 2>&1 || rt_die "$SRC is not a git checkout of release-tools"
 commit=$(git -C "$SRC" rev-parse -q --verify HEAD 2>/dev/null || echo uncommitted)
 dirty=$(git -C "$SRC" status --porcelain)
-if version=$(git -C "$SRC" describe --tags --exact-match --match 'v*' HEAD 2>/dev/null) && [ -z "$dirty" ] ; then
+if version=$(git -C "$SRC" describe --tags --exact-match --match 'release-*' HEAD 2>/dev/null) && [ -z "$dirty" ] ; then
     :
 elif [ -n "$UNRELEASED" ] ; then
     version=unreleased
     [ -z "$dirty" ] || commit="$commit-modified"
 else
     rt_die "this checkout is not a tagged release${dirty:+ (it has uncommitted changes)}.
-         Check out a release tag first (git checkout v0.1.0), or pass --unreleased
+         Check out a release tag first (git tag -l 'release-*'), or pass --unreleased
          to install it anyway for testing."
 fi
 

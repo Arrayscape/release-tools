@@ -41,8 +41,27 @@ said "removes what it no longer installs" "removed  tools/retired-tool"
 [ ! -e tools/retired-tool ] && [ -e tools/projects-own-tool ] \
     && passes=$((passes+1)) || fail "removal touched the wrong files"
 
-expect 2 "install refuses an untagged checkout without --unreleased" -- "$ROOT/install" .
+#
+# The version install records comes from the release tag on the checkout it
+# runs from. A copy of this checkout, so the answer does not depend on whether
+# the one under test happens to be tagged: committed and untagged first, then
+# tagged the way mkversion tags a release.
+#
+cp -R "$ROOT" "$T/rt"
+git -C "$T/rt" add -A
+git -C "$T/rt" commit -q --allow-empty -m "as tested"
+expect 2 "install refuses an untagged checkout without --unreleased" -- "$T/rt/install" .
 said "says what to do" "Check out a release tag"
+
+git -C "$T/rt" tag 'release-0.9.0+2026-01-01-00-00-00'
+expect 0 "install from a release tag needs no --unreleased" -- "$T/rt/install" .
+said "names the release" "release-tools release-0.9.0+2026-01-01-00-00-00 ->"
+grep -qx 'version release-0.9.0+2026-01-01-00-00-00' tools/release-tools.manifest \
+    && passes=$((passes+1)) || fail "the manifest does not record the release"
+
+echo dirt >> "$T/rt/README.md"
+expect 2 "a release tag with uncommitted changes is not that release" -- "$T/rt/install" .
+said "says why" "uncommitted changes"
 
 mv release-tools.ini "$T/cfg"
 expect 2 "install needs the settings" -- "$ROOT/install" --unreleased .

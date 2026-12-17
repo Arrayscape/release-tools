@@ -234,6 +234,14 @@ because the settings file is broken, and a workflow should not need it to know
 who to assign — are written into the files as they are installed, and `check`
 also fails when one of those settings has changed since.
 
+## Released with its own mkversion
+
+This repository's releases are tagged by its own `mkversion repo-tag-*`, the
+same way a project's are. The tagging path then runs on every release of the
+tools, not only in the tests, and the version a project pins has the same form
+as the releases it makes itself: `release-X.Y.Z+<date and time>`, not `vX.Y.Z`.
+While the major version is 0, any release may change a setting or a command.
+
 ## What is not gated
 
 Two gaps, stated rather than hidden. A release with no `fixes/` tags in it has

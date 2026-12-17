@@ -63,7 +63,9 @@ You need bash 3.2 or later, git, jq, curl, and the GitHub CLI (`gh`), signed in.
 2. From a checkout of this repository at a release tag:
 
        git clone https://github.com/Arrayscape/release-tools
-       cd release-tools && git checkout v0.1.0
+       cd release-tools
+       git tag -l 'release-*'          # the releases
+       git checkout release-X.Y.Z+…    # the one you want
        ./install /path/to/your/project
 
    That copies the tools into `<install.tools-dir>`, the hooks into
@@ -83,7 +85,7 @@ or a command, so read what changed before updating. A Makefile target keeps
 the version in one place:
 
 ```make
-RELEASE_TOOLS_VERSION = v0.1.0
+RELEASE_TOOLS_VERSION = release-X.Y.Z+YYYY-MM-DD-HH-MM-SS   # a release tag of this repository
 
 release-tools:
 	@tmp=$$(mktemp -d) && \
@@ -147,8 +149,10 @@ in a throwaway Docker container, for Linux, the GNU tools and a current bash,
 and leaves nothing behind in Docker. The tests never touch the network;
 `tests/in-docker` cuts the container off before running them.
 
-Releases of this repository are tags `vMAJOR.MINOR.PATCH`, and `install`
-refuses to install anything else unless given `--unreleased`.
+This repository is released the way it releases a project: on `main`, clean
+and pushed, `bin/mkversion repo-tag-patch` (or `-minor`, `-major`) tags it
+`release-X.Y.Z+<date and time>` and pushes that one tag. `install` refuses to
+install from anything but such a tag unless given `--unreleased`.
 
 ## License
 
