@@ -85,8 +85,8 @@ version-url = http://127.0.0.1:9/production.json
 live-marker = new version serving:
 
 [install]
-tools-dir = tools
-hooks-dir = .githooks
+tools-dir = release-tools
+hooks-dir = release-tools/hooks
 EOF
 }
 

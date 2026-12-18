@@ -234,6 +234,30 @@ because the settings file is broken, and a workflow should not need it to know
 who to assign — are written into the files as they are installed, and `check`
 also fails when one of those settings has changed since.
 
+## One folder, apart from what GitHub decides
+
+The example settings, and the tests, put the tools, their hooks and the
+manifest in one folder, `release-tools/`. Nothing in it is the project's to
+edit, so that rule needs no list: an installed file can be told by where it
+is. The first project to use these tools had them among more than a hundred
+scripts of its own, plus a hooks folder, and only the manifest could tell which
+were which.
+
+Two files cannot be in it. The workflows, because GitHub runs only what is
+directly in `.github/workflows`; they are in the manifest, and `check` covers
+them. And `release-tools.ini`: it is the one file the project writes, so it
+does not belong in a folder whose rule is not to edit anything in it, and
+`install` has to read it before it knows where the folder is.
+
+The two settings stay, so a project can put the tools elsewhere, and moving
+them is install's job: it finds the previous manifest wherever it is and
+removes what it lists, so no copies stay behind looking installed. A move
+leaves every existing clone pointing git at the old hooks folder, though, and
+git runs no hooks at all, silently, when that folder has gone. So `check` also
+fails on a clone whose `core.hooksPath` names any other folder, which is when
+someone next runs lint there. A clone that never switched hooks on, such as a
+CI runner's, is not asked.
+
 ## Released with its own mkversion
 
 This repository's releases are tagged by its own `mkversion repo-tag-*`, the

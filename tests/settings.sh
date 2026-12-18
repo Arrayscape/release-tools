@@ -5,7 +5,7 @@
 
 P=$T/p
 make_project "$P"
-RT="$P/tools/release-tools"
+RT="$P/release-tools/release-tools"
 INI=$P/release-tools.ini
 
 expect 0 "a complete file is accepted" -- "$RT" config github.repo

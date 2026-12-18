@@ -7,7 +7,7 @@ make_project "$P"
 cd "$P"
 export GITHUB_STEP_SUMMARY=$T/summary
 
-run() { : > "$GITHUB_STEP_SUMMARY"; tools/ci-explain "$@"; cat "$GITHUB_STEP_SUMMARY"; }
+run() { : > "$GITHUB_STEP_SUMMARY"; release-tools/ci-explain "$@"; cat "$GITHUB_STEP_SUMMARY"; }
 
 cat > "$T/before.log" <<'EOF'
 building

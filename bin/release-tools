@@ -3,7 +3,8 @@
 #
 #   release-tools config SECTION.KEY         print one setting
 #   release-tools serving staging|production what that environment reports it is serving
-#   release-tools check                      settings complete, installed files unchanged
+#   release-tools check                      settings complete, installed files unchanged,
+#                                            hooks pointed at the installed ones
 #
 # `config` and `serving` exist for the project's own Makefile and workflows, so
 # that a value such as the production address is written once, in
@@ -20,12 +21,17 @@
 # after making the change in the release-tools repository if it was a change to
 # a tool.
 #
+# It also fails on a clone whose core.hooksPath names some other folder. Git
+# then runs none of the installed hooks and says nothing, which is what moving
+# install.hooks-dir does to every clone made before the move. A clone that has
+# not switched hooks on at all, such as a CI runner's, is not asked.
+#
 # Settings: all of them. Reasons: DECISIONS.md in the release-tools repository.
 set -euo pipefail
 
 . "$(dirname "$0")/release-tools-lib.sh"
 
-usage() { rt_help | sed -n '3,5p' >&2; exit 2; }
+usage() { rt_help | sed -n '3,6p' >&2; exit 2; }
 
 case "${1:-}" in
     -h|--help) rt_help; exit 0 ;;
@@ -77,8 +83,16 @@ check)
         echo "release-tools: these files are installed copies of release-tools $version." >&2
         echo "               Change a tool in the release-tools repository, then install" >&2
         echo "               again; after changing a setting above, just install again." >&2
-        exit 1
     fi
+
+    if ! rt_hooks_in_use ; then
+        echo "release-tools: this clone runs its git hooks from $(git config --path --get core.hooksPath)," >&2
+        echo "               so none of the installed ones in $RT_hooks_dir run. Point git at them:" >&2
+        echo "                 git config core.hooksPath $RT_hooks_dir" >&2
+        bad=1
+    fi
+
+    [ "$bad" = 0 ] || exit 1
     echo "release-tools $version: settings complete, installed files unchanged"
     ;;
 esac

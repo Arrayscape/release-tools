@@ -5,7 +5,7 @@
 P=$T/p
 make_project "$P"
 cd "$P"
-MK=tools/mkversion
+MK=release-tools/mkversion
 
 expect 1 "verify-tag fails on an untagged commit" -- $MK verify-tag
 

@@ -4,7 +4,7 @@
 
 P=$T/p
 make_project "$P"
-H="$P/.githooks"
+H="$P/release-tools/hooks"
 
 msg() { printf '%s\n' "$@" > "$T/msg"; }
 
@@ -13,7 +13,7 @@ for m in "Fixes #12" "this closes #3" "Resolved: #40" "fix #7 at last" \
     msg "Subject" "" "$m"
     expect 1 "commit-msg refuses '$m'" -- "$H/commit-msg" "$T/msg"
 done
-said "points at the fixes tool where install put it" "tools/fixes 12"
+said "points at the fixes tool where install put it" " release-tools/fixes 12"
 
 for m in "See #12" "refs #12" "the five staging fixes" "tag it fixes/44" \
          "prefixes #12 are not keywords" ; do
@@ -47,7 +47,7 @@ good=$(git rev-parse HEAD)
 push() { printf 'refs/heads/main %s refs/heads/main %s\n' "$1" "$base" | "$H/pre-push" origin x; }
 expect 1 "pre-push refuses a closing keyword" -- push "$bad_msg"
 expect 1 "pre-push refuses the assistant as author" -- push "$bad_author"
-said "names the hooks folder" ".githooks/pre-commit"
+said "names the hooks folder" "release-tools/hooks/pre-commit"
 expect 0 "pre-push allows the rest" -- push "$good"
 
 finish

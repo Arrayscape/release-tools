@@ -19,7 +19,7 @@ SHORT=$(git rev-parse --short "$A")
 
 resolve() {
     ( RT_NAME=test
-      . tools/release-tools-lib.sh
+      . release-tools/release-tools-lib.sh
       RT_unverified_value="not verified"
       rt_recorded_commit "$1" )
 }

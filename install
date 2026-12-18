@@ -12,6 +12,9 @@
 #   hooks/*      -> install.hooks-dir
 #   workflows/*  -> .github/workflows
 #
+# The example puts the hooks inside the tools' folder, so everything but the
+# workflows, which GitHub reads only from .github/workflows, is in one place.
+#
 # COPIES, NOT A LINK. The project carries the tools it runs, so a fresh clone, a
 # cloud session and a CI runner need nothing else, and nothing is fetched while
 # a build or deploy runs. The copies are recorded in
@@ -27,7 +30,11 @@
 # fails until you do.
 #
 # Files a previous install put there that this version no longer has are
-# removed. Nothing else in the project is touched, and nothing is committed.
+# removed, and so are a previous install's files in a folder the settings no
+# longer name: change install.tools-dir or install.hooks-dir and install again
+# to move the tools, then point each clone's core.hooksPath at the new hooks
+# folder (`check` fails until it does). Nothing else in the project is
+# touched, and nothing is committed.
 set -euo pipefail
 
 RT_NAME=install
@@ -101,8 +108,28 @@ for f in "$SRC"/workflows/* ; do
 "
 done
 
+#
+# The previous install's manifest says which files are install's to replace or
+# remove. It lives in install.tools-dir, so after that setting changes it is in
+# the old folder: look for it there rather than leave the old copies behind,
+# still looking installed.
+#
+old_manifest=
+if [ -f "$MANIFEST" ] ; then
+    old_manifest=$MANIFEST
+else
+    found=$(git ls-files --cached --others --exclude-standard -- ':(glob)**/release-tools.manifest' | sort -u)
+    case $(printf '%s' "$found" | grep -c . || true) in
+        0) ;;
+        1) [ ! -f "$found" ] || old_manifest=$found ;;
+        *) rt_die "more than one release-tools.manifest in $PROJECT, so which files a
+         previous install put there is not clear. Delete the ones that are not
+         the last install's and run install again:
+$found" ;;
+    esac
+fi
 old_files=""
-[ ! -f "$MANIFEST" ] || old_files=$(awk '$1 == "file" { print $2 }' "$MANIFEST")
+[ -z "$old_manifest" ] || old_files=$(awk '$1 == "file" { print $2 }' "$old_manifest")
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -164,11 +191,21 @@ for old in $old_files ; do
     if [ -f "$old" ] ; then
         rm -f "$old"
         printf '  %-8s %s\n' removed "$old"
+        rmdir -p "$(dirname "$old")" 2>/dev/null || true   # only folders it emptied
     fi
 done
 
 cp "$new_manifest" "$MANIFEST"
+if [ -n "$old_manifest" ] && [ "$old_manifest" != "$MANIFEST" ] ; then
+    rm -f "$old_manifest"
+    printf '  %-8s %s\n' removed "$old_manifest"
+    rmdir -p "$(dirname "$old_manifest")" 2>/dev/null || true
+fi
 echo "  manifest $MANIFEST"
 echo
+if ! rt_hooks_in_use ; then
+    echo "This clone runs its hooks from $(git config --path --get core.hooksPath), so the installed ones do not."
+    echo "Point it at them:       git config core.hooksPath $RT_hooks_dir"
+fi
 echo "Next, once per clone:   git config core.hooksPath $RT_hooks_dir"
 echo "Check it at any time:   $RT_tools_dir/release-tools check"

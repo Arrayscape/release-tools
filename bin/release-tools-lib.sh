@@ -130,6 +130,19 @@ rt_init() {
     rt_load_config "$RT_ROOT"
 }
 
+# rt_hooks_in_use -- true unless this clone points git's core.hooksPath at a
+# folder other than install.hooks-dir. Unset counts as true: a CI runner's clone
+# never switches hooks on, and nothing should fail for that. The two are
+# compared as real folders, not as text, so a trailing slash, a full path or a
+# symlink in either does not matter. Run from the top of the project.
+rt_hooks_in_use() {
+    local have want
+    have=$(git config --path --get core.hooksPath) || return 0
+    want=$(cd "$RT_hooks_dir" 2>/dev/null && pwd -P) || return 1
+    have=$(cd "$have" 2>/dev/null && pwd -P) || return 1
+    [ "$have" = "$want" ]
+}
+
 # rt_sha256 FILE -- hex digest; FILE may be - for stdin.
 rt_sha256() {
     if command -v sha256sum >/dev/null 2>&1 ; then

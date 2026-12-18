@@ -55,11 +55,12 @@ Each tool's opening comment is its manual: `<tool> --help` prints it.
 You need bash 3.2 or later, git, jq, curl, and the GitHub CLI (`gh`), signed in.
 
 1. Copy [`release-tools.ini.example`](release-tools.ini.example) to
-   `release-tools.ini` at the top of your repository and fill in every
+   `release-tools.ini` at the top of your repository and fill in every empty
    setting. There are no defaults; a tool that finds a setting missing, empty,
    misspelt or repeated stops and names it. The file is INI as git writes its
    own config, and `git config -f release-tools.ini --list` shows exactly what
-   the tools will read.
+   the tools will read. The example already names the two folders, for the
+   layout below; keep them unless you have a reason not to.
 2. From a checkout of this repository at a release tag:
 
        git clone https://github.com/Arrayscape/release-tools
@@ -74,10 +75,28 @@ You need bash 3.2 or later, git, jq, curl, and the GitHub CLI (`gh`), signed in.
    digest of every file.
 3. Commit the installed files and `release-tools.ini` in your project.
 4. Enable the hooks once per clone:
-   `git config core.hooksPath <install.hooks-dir>`.
-5. Run `<install.tools-dir>/release-tools check` as part of your project's
-   lint. It fails if an installed file has been edited, or if a setting that
-   was written into the files has changed since the install.
+   `git config core.hooksPath release-tools/hooks`.
+5. Run `release-tools/release-tools check` as part of your project's lint. It
+   fails if an installed file has been edited, if a setting that was written
+   into the files has changed since the install, or if this clone's hooks
+   point somewhere other than the installed ones.
+
+With the example's settings, your project then has:
+
+```
+release-tools.ini               yours: the settings, the one file you edit
+release-tools/                  installed: never edit anything in here
+    fixes, mkversion, …         the tools
+    release-tools-lib.sh        what they share
+    hooks/                      commit-msg, pre-commit, pre-push
+    release-tools.manifest      the version, and every installed file's digest
+.github/workflows/
+    record-fix.yml              installed too, and in the manifest: GitHub
+    auto-assign.yml             reads workflows from this folder only
+```
+
+So the tools are `release-tools/fixes 12`, `release-tools/mkversion
+repo-tag-patch`, and so on.
 
 To update, install again from a newer tag. Versions follow semantic
 versioning, and while the major version is 0 any release may change a setting
@@ -85,18 +104,32 @@ or a command, so read what changed before updating. A Makefile target keeps
 the version in one place:
 
 ```make
-RELEASE_TOOLS_VERSION = release-X.Y.Z+YYYY-MM-DD-HH-MM-SS   # a release tag of this repository
+# A release tag of the release-tools repository.
+RELEASE_TOOLS_VERSION := release-X.Y.Z+YYYY-MM-DD-HH-MM-SS
+RELEASE_TOOLS_REPO    ?= https://github.com/Arrayscape/release-tools.git
 
 release-tools:
-	@tmp=$$(mktemp -d) && \
-	 git clone -q --depth 1 --branch $(RELEASE_TOOLS_VERSION) \
-	     https://github.com/Arrayscape/release-tools "$$tmp" && \
-	 "$$tmp/install" . ; rc=$$? ; rm -rf "$$tmp" ; exit $$rc
+	@tmp=$$(mktemp -d) || exit 1; \
+	 git -c advice.detachedHead=false clone -q --depth 1 \
+	     --branch '$(RELEASE_TOOLS_VERSION)' '$(RELEASE_TOOLS_REPO)' "$$tmp" \
+	   && "$$tmp/install" . ; rc=$$?; \
+	 [ -d "$$tmp" ] && rm -rf "$$tmp"; \
+	 exit $$rc
 ```
+
+Keep the comment off the version's line: make keeps the spaces before a
+trailing comment as part of the value.
 
 The tools are copies rather than a submodule or a fetch at run time, so a
 fresh clone, a cloud session and a CI runner need nothing else. Change a tool
 here and install it again; never edit the copy.
+
+To move the tools, change `install.tools-dir` and `install.hooks-dir` and
+install again. Install finds the previous manifest wherever it was and removes
+the copies it lists, along with any folder that leaves empty. Then run
+`git config core.hooksPath` with the new hooks folder in every clone: until a
+clone does, git finds no hooks where it was told to look and runs none, and
+`check` fails there to say so.
 
 ## Settings
 
