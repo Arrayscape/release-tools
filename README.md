@@ -171,8 +171,9 @@ the release tag the running build was made from:
 ```
 
 Only `version` is read. `mkversion buildinfo-make-json FILE` writes such a file
-at build time. A build from an untagged tree reports `(untagged)`, which the
-tools treat as "not reporting a release".
+at build time. A build from a commit with no release tag on it reports
+`(untagged)`, whatever releases come before or after it, and the tools treat
+that as "not reporting a release".
 
 ## Developing
 

@@ -2,7 +2,8 @@
 # Cut release tags, and write version files from them.
 #
 #   mkversion repo-tag-patch|minor|major   tag HEAD as the next release and push the tag
-#   mkversion verify-tag                   fail unless the tree is clean and HEAD is a release
+#   mkversion verify-tag                   fail unless the tree is clean and HEAD itself
+#                                          carries a release tag, and only one
 #   mkversion version-make-TYPE TOOL FILE...
 #                                          write the version, as golang, html, js or txt
 #   mkversion buildinfo-make-TYPE FILE...  write the version plus what the build was made
@@ -15,7 +16,9 @@
 #
 # repo-tag-* refuses a dirty tree, and pushes the one tag it made -- not every
 # local tag, since a stale local tag (one since moved on the remote) would then
-# fail the release for a reason that has nothing to do with it.
+# fail the release for a reason that has nothing to do with it. It counts up from
+# the highest release HEAD contains, and refuses a commit that is already in a
+# release and a version that already exists here or on origin.
 #
 # buildinfo-make-json is what a site serves for the other tools to ask what it
 # is running: its `version` is the release tag itself. See the release-tools
@@ -140,18 +143,80 @@ function semver_parse {
 }
 
 
-function cinfo_fetch {
-	cinfo_commit="$(git rev-parse HEAD)"
+#
+# The release tags `git tag` lists for these arguments, highest version first,
+# with a pre-release below its release. A tag that matches release-* and is not a
+# version (release-notes) is not a release.
+#
+function release_tags {
+	local tags=""
 
-	local tag="$(git describe --contains "${cinfo_commit}" --match "release-*" 2>/dev/null || true)"
+	tags="$(git -c versionsort.suffix=- tag --list "release-*" --sort=-v:refname "$@")" || return 1
 
-	cinfo_tag="${tag}"
+	echo "${tags}" | grep -E '^release-[0-9]+\.[0-9]+\.[0-9]+([-+]|$)' || true
 }
 
+#
+# cinfo_tag is the release HEAD *is*: a tag on this very commit, or nothing.
+#
+# Not `git describe --contains`, which names any later release this commit went
+# into, and not a plain `git describe`, which names an earlier one. Either would
+# pass a commit nobody released off as a release.
+#
+function cinfo_fetch {
+	cinfo_commit="$(git rev-parse HEAD)"
+	cinfo_tags="$(release_tags --points-at HEAD)"
+	cinfo_tag="${cinfo_tags%%$'\n'*}"
+}
+
+#
+# The nearest release at or before HEAD. Only for version-make-*, which runs in
+# every local build and so needs a version for a commit that is not a release.
+#
 function cinfo_get_vers {
 	local vers="$(git describe --abbrev=0 --tags --match "release-*" 2>/dev/null)"
 
 	echo "${vers}"
+}
+
+#
+# Fail if some release is already VERSION, whatever its stamp. issue-gate looks a
+# typed version up by number, and refuses one that was cut twice.
+#
+# origin is asked as well as this clone. A release cut from another clone and not
+# fetched here is the likeliest way to cut a version twice, and the stamps differ,
+# so the push would not catch it.
+#
+function require_new_version {
+	local want="${1%%+*}"
+	local here=""
+	local there=""
+	local tag=""
+
+	here="$(release_tags)" || return 1
+	if ! there="$(git ls-remote --refs origin "refs/tags/release-*")" ; then
+		warn "cannot ask origin which releases exist"
+		return 1
+	fi
+
+	while read -r tag ; do
+		if [ "${tag%%+*}" = "release-${want}" ] ; then
+			warn "${want} already exists, as ${tag}"
+			warn "Merge that release into this branch first, or increment another part"
+			return 1
+		fi
+	done <<< "${here}"
+
+	while read -r _ tag ; do
+		tag="${tag#refs/tags/}"
+		if [ "${tag%%+*}" = "release-${want}" ] ; then
+			warn "${want} already exists on origin, as ${tag}, and not in this clone"
+			warn "Fetch it first: git fetch --tags"
+			return 1
+		fi
+	done <<< "${there}"
+
+	return 0
 }
 
 #
@@ -173,9 +238,25 @@ function repo_tag {
 	fi
 
 	#
-	# Find or create the last tag
+	# Fail if this commit went out in a later release. Tagging it now would put
+	# 1.0.1 after a 1.1.0 that already contains it. A hotfix to an old release
+	# is not this: it is a new commit, on a branch from that release.
 	#
-	local vers="$(cinfo_get_vers)"
+	local later=""
+	later="$(release_tags --contains HEAD)" || return 1
+	if [ ! -z "${later}" ] ; then
+		warn "Last commit (${cinfo_commit}) is already in ${later##*$'\n'}"
+		return 1
+	fi
+
+	#
+	# Find or create the last tag. The highest release HEAD contains, not the
+	# nearest: after a 1.0.1 hotfix is merged back into a main that is on 1.1.0,
+	# the hotfix is the nearer of the two.
+	#
+	local vers=""
+	vers="$(release_tags --merged HEAD)" || return 1
+	vers="${vers%%$'\n'*}"
 
 	if [ -z "${vers}" ] ; then
 		warn "Creating initial tag"
@@ -218,6 +299,7 @@ function repo_tag {
 	done
 
 	run semver_update
+	run require_new_version "${semver}"
 
 	#
 	# Tag the latest version with the new tag
@@ -283,9 +365,11 @@ function txt_mkversion {
 # the thing you paste into `git show` or `git log <prod>..<staging>`. That is
 # on purpose and is the one place the two families differ.
 #
-# Unlike version-make-*, an untagged tree is not fatal here: it reports
-# "(untagged)" and carries on, so a local build still works. Keeping an
-# untagged build off a server is the deploy gate's job, not this one's.
+# A commit with no release tag on it is not fatal here: it reports "(untagged)"
+# and carries on, so a local build still works. It does not fall back to the
+# nearest release, as version-make-* does: issue-gate would then check that
+# release's fixes, and pass code that was never released. Keeping an untagged
+# build off a server is the deploy gate's job, not this one's.
 #
 function buildinfo_fetch {
 	local vers="${1}"
@@ -311,7 +395,10 @@ function buildinfo_fetch {
 	# ship inside an artifact whose tag looks perfectly clean. That is exactly
 	# the case worth surfacing, which is why it is its own field.
 	#
-	bi_untracked="$(git ls-files --others --exclude-standard 2>/dev/null | wc -l | tr -d ' ')"
+	# ':/' is the top of the repository. Without it ls-files lists only what is
+	# below the current directory, while dirty above covers everything.
+	#
+	bi_untracked="$(git ls-files --others --exclude-standard -- ':/' 2>/dev/null | wc -l | tr -d ' ')"
 	bi_built="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
 
@@ -441,8 +528,15 @@ function main {
 		if [ -z "${cinfo_tag}" ] ; then
 			fatal "Last commit (${cinfo_commit}) isn't tagged"
 		fi
-		local vers="$(cinfo_get_vers)"
-		run semver_parse "${vers}"
+
+		#
+		# Two releases on one commit is a mistake somebody has to undo:
+		# which one a build of it is cannot be told, so it is not guessed.
+		#
+		if [ "${cinfo_tags}" != "${cinfo_tag}" ] ; then
+			fatal "Last commit (${cinfo_commit}) carries more than one release tag:" ${cinfo_tags}
+		fi
+		run semver_parse "${cinfo_tag}"
 		;;
 	repo-tag-*)
 		run require_clean_repo
@@ -508,7 +602,7 @@ function main {
 		local vers=""
 		if [ -z ${SEMVER+x} ] ; then
 			run cinfo_fetch
-			vers="$(cinfo_get_vers)"
+			vers="${cinfo_tag}"
 		else
 			vers="${SEMVER}"
 		fi

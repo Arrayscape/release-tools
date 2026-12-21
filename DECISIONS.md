@@ -166,6 +166,22 @@ It pushes the one tag it made, not every local tag. A stale local tag — one
 since moved on the remote — would otherwise fail the release for a reason
 unrelated to it.
 
+A commit is a release only if a release tag points at it. `verify-tag` and the
+build info ask exactly that. Git's easier questions — which release contains
+this commit, which release came before it — have an answer for nearly every
+commit, so asking them let an unreleased commit pass as its neighbor. Only
+`version-make-*` uses the nearest earlier release, because every local build
+needs some version. Two release tags on one commit fail `verify-tag`, since
+nothing says which of them a build is.
+
+A version is cut once. Testers type versions without the timestamp, and
+`issue-gate` refuses one that matches two tags. So `repo-tag-*` refuses a
+version that already exists, on origin as well as in the clone, since the other
+one was most likely cut somewhere else. It counts up from the highest release
+the commit contains, not the nearest, which after a hotfix is merged back is the
+hotfix. And it refuses a commit that is already in a later release. A hotfix to
+an old release is a new commit on a branch from it, and is tagged as usual.
+
 ## ci-explain says whether the site changed, first
 
 A failed run's own annotation is "Process completed with exit code 2", and the
