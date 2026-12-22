@@ -71,7 +71,7 @@ rel=${rel:-$(rt_serving production)}
     exit 2; }
 
 for t in "$rel" "$prev" ; do
-    git rev-parse -q --verify "$t" >/dev/null 2>&1 || {
+    git show-ref -q --verify "refs/tags/$t" || {
         echo "issue-close: '$t' is not a tag in this clone -- fetch, or name the release" >&2
         exit 2; }
 done

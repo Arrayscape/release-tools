@@ -113,6 +113,14 @@ is one step closer to what visitors see, and it needs no credentials. A site
 built from an untagged tree reports `(untagged)` and is treated as not
 reporting a release: the gate cannot say what is in it, so it does not pass it.
 
+What such a build is goes in a separate member, `describe`, for people: the
+nearest release, the commits since it, the commit and `-dirty`, as
+`git describe` writes it. It is not the version, because git resolves a name
+ending in `-g<hash>` to that commit even with `refs/tags/` in front: a tool
+asking git whether the version is a tag would be told yes, and the gate would
+pass an unreleased build again. For the same reason every tool asks
+`git show-ref` whether a tag exists, never `git rev-parse`.
+
 The fixes it asks about are those in the release staging serves and not in the
 one production serves. With no production release to compare against, it
 treats every fix as new rather than none.

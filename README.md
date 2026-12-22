@@ -167,13 +167,19 @@ At `staging.version-url` and `production.version-url`, JSON whose `version` is
 the release tag the running build was made from:
 
 ```json
-{"version": "release-1.4.1+2026-09-24-22-17-12", "commit": "…", "dirty": false}
+{"version": "release-1.4.1+2026-09-24-22-17-12", "describe": "…", "commit": "…", "dirty": false}
 ```
 
 Only `version` is read. `mkversion buildinfo-make-json FILE` writes such a file
 at build time. A build from a commit with no release tag on it reports
 `(untagged)`, whatever releases come before or after it, and the tools treat
 that as "not reporting a release".
+
+Its `describe` says what a build is, for people: the nearest release, the
+commits since it, the commit and `-dirty`, as
+`release-1.4.1+2026-09-24-22-17-12-3-g1a2b3c4-dirty`. No tool reads it. git
+takes a name ending in `-g<hash>` to be that commit, so the tools check that a
+tag exists with `git show-ref`, which does not do that.
 
 ## Developing
 

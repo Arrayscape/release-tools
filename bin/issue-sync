@@ -99,7 +99,7 @@ while read -r tag ; do
     # run would put back.
     #
     case "$tag" in
-        partial/*) git rev-parse -q --verify "fixes/$n" >/dev/null 2>&1 && continue ;;
+        partial/*) git show-ref -q --verify "refs/tags/fixes/$n" && continue ;;
     esac
     commit=$(git rev-list -n1 "$tag")
     rel=$(git describe --contains "$commit" --match 'release-*' 2>/dev/null || true)

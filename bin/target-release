@@ -79,8 +79,8 @@ labelled() {
 # so the ask is not satisfied and the label should survive.
 shipped_in() {  # issue, release -> 0 if in
     local t="fixes/$1"
-    git rev-parse -q --verify "$t" >/dev/null 2>&1 || return 1
-    git merge-base --is-ancestor "$t" "$2" 2>/dev/null
+    git show-ref -q --verify "refs/tags/$t" || return 1
+    git merge-base --is-ancestor "refs/tags/$t" "$2" 2>/dev/null
 }
 
 cmd=${1:-queue}
@@ -106,9 +106,9 @@ queue)
         rel=$(jq -r .fixed <<<"$row")
         if [ -z "$rel" ] ; then
             carried="not shipped"
-        elif git rev-parse -q --verify "fixes/$num" >/dev/null 2>&1 ; then
+        elif git show-ref -q --verify "refs/tags/fixes/$num" ; then
             carried="shipped in $rel"
-        elif git rev-parse -q --verify "partial/$num" >/dev/null 2>&1 ; then
+        elif git show-ref -q --verify "refs/tags/partial/$num" ; then
             carried="partial work in $rel"
         else
             # The field names a release but this clone has no tag for the
@@ -183,7 +183,7 @@ clear)
     rel=${rel:-$(rt_serving production)}
     [ -n "$rel" ] || { echo "target-release: no release given and could not read what $PRODUCTION serves" >&2; exit 2; }
     for t in "$rel" "$prev" ; do
-        git rev-parse -q --verify "$t" >/dev/null 2>&1 || {
+        git show-ref -q --verify "refs/tags/$t" || {
             echo "target-release: '$t' is not a tag in this clone -- fetch, or name the release" >&2
             exit 2; }
     done

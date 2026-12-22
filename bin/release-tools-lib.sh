@@ -228,7 +228,12 @@ rt_recorded_commit() {
             # An explicit if, not `... && return`: set -e does not fire on the
             # left of an AND list, which is how a failed lookup here would read
             # as a success.
-            if full=$(git rev-parse -q --verify "refs/tags/$v^{commit}" 2>/dev/null) ; then
+            #
+            # show-ref first: rev-parse alone takes any name ending in -g<hash>
+            # to be that commit, refs/tags/ in front or not, so a pasted
+            # `git describe` would pass as a release.
+            if git show-ref -q --verify "refs/tags/$v" &&
+               full=$(git rev-parse -q --verify "refs/tags/$v^{commit}" 2>/dev/null) ; then
                 printf '%s' "$full"; return 0
             fi
             full=$(rt_short_release "$v") || return 1

@@ -92,7 +92,11 @@ echo
     echo "            from an untagged tree. Deploy a tagged build to $STAGING." >&2
     exit 2; }
 
-git rev-parse -q --verify "refs/tags/$staging" >/dev/null || {
+#
+# show-ref, here and wherever a tag is looked up: git rev-parse takes any name
+# ending in -g<hash> to be that commit, refs/tags/ in front or not.
+#
+git show-ref -q --verify "refs/tags/$staging" || {
     echo "issue-gate: $STAGING reports '$staging', which is not a tag in this clone." >&2
     echo "            Fetch tags (git fetch --tags), or $STAGING is running a build" >&2
     echo "            from somebody else's tree." >&2
@@ -102,7 +106,7 @@ git rev-parse -q --verify "refs/tags/$staging" >/dev/null || {
 # Nothing on production to compare against -- a first deploy, or a build that
 # cannot report a release. Everything ever tagged counts as new.
 #
-if [ -n "$prod" ] && git rev-parse -q --verify "refs/tags/$prod" >/dev/null ; then
+if [ -n "$prod" ] && git show-ref -q --verify "refs/tags/$prod" ; then
     tags=$(git tag -l 'fixes/*' 'partial/*' --merged "$staging" --no-merged "$prod")
     echo "range: $prod..$staging"
 else

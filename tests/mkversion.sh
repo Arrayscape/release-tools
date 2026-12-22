@@ -55,6 +55,8 @@ expect 1 "verify-tag refuses a dirty tree" -- $MK verify-tag
 expect 0 "buildinfo runs on a dirty tree" -- $MK buildinfo-make-json "$T/v.json"
 json "a commit after a release is untagged, not that release" '.version == "(untagged)"'
 json "buildinfo reports dirty" '.dirty == true'
+json "describe says which release it follows, the commit, and dirty" \
+    '.describe | test("^release-0\\.1\\.1\\+.*-1-g[0-9a-f]+-dirty$")'
 git checkout -q -- release-tools.ini
 
 SEMVER=release-0.0.0+abc expect 0 "buildinfo with SEMVER" -- $MK buildinfo-make-json "$T/v.json"
@@ -106,11 +108,14 @@ commit between
 release 1.1.0
 expect 0 "buildinfo on a release" -- $MK buildinfo-make-json "$T/v.json"
 json "buildinfo names the release on HEAD" '.version == "release-1.1.0+2001-01-01-00-00-00"'
+json "describe on a release is the release" '.describe == .version'
 git checkout -q HEAD~1
 expect 1 "verify-tag fails between two releases" -- $MK verify-tag
 said "says why" "isn't tagged"
 expect 0 "buildinfo between two releases" -- $MK buildinfo-make-json "$T/v.json"
 json "a commit between releases is untagged" '.version == "(untagged)"'
+json "describe names the release before it" \
+    '.describe | test("^release-1\\.0\\.0\\+2001-01-01-00-00-00-1-g[0-9a-f]+$")'
 expect 1 "a commit already in a later release cannot be tagged" -- $MK repo-tag-patch
 said "names the release it is in" "already in release-1.1.0+"
 expect 1 "nor as a minor release" -- $MK repo-tag-minor
@@ -174,6 +179,12 @@ commit unreachable
 git remote set-url origin "$T/nowhere.git"
 expect 1 "repo-tag stops when origin cannot be asked" -- $MK repo-tag-patch
 [ -z "$(git tag --points-at HEAD)" ] && passes=$((passes+1)) || fail "a tag was left behind with no origin"
+
+history none
+commit only
+git tag release-notes
+expect 0 "buildinfo with no release at all" -- $MK buildinfo-make-json "$T/v.json"
+json "describe is the commit, and not a tag that is no release" '.describe == .short'
 
 #
 # Two releases on one commit: which one is it? Not guessed.

@@ -56,6 +56,7 @@ rejects  "1.5.30 "
 rejects  "Release-1.5.30"
 rejects  "v1.5.30"
 rejects  "1.9.9"                          # not tagged
+rejects  "release-1.5.30+2026-10-31-15-27-59-1-g$SHORT"   # git describe: a commit, not a release
 rejects  "1.6.0"                          # cut twice: refused, not guessed
 rejects  "not verified"                   # the sentinel
 rejects  ""
