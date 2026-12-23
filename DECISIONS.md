@@ -164,6 +164,13 @@ release" while missing an ask made a moment before.
 Every tool matches `release-*`, so the prefix is fixed rather than a setting
 that could disagree with them.
 
+The stamp is the time the tag was cut, in UTC, and ends in `Z` to say so:
+`release-1.4.1+2026-09-24-22-17-12Z`. It used to be the local time of whichever
+machine cut the tag, with no zone, so a project releasing from both CI and a
+laptop got stamps hours apart, and a later release could carry an earlier stamp.
+Tags cut before the change keep their local stamps. No tool reads the stamp: the
+version identifies a release.
+
 Cutting a release requires a clean tree, because the tag is pushed at once and
 would otherwise name a commit that does not contain the work still sitting in
 the editor. Only tagging requires it: the version and build-info generators

@@ -180,6 +180,31 @@ git remote set-url origin "$T/nowhere.git"
 expect 1 "repo-tag stops when origin cannot be asked" -- $MK repo-tag-patch
 [ -z "$(git tag --points-at HEAD)" ] && passes=$((passes+1)) || fail "a tag was left behind with no origin"
 
+#
+# The stamp is UTC, and ends in Z to say so. TZ is set to fixed offsets far
+# either side of UTC, written so they need no time zone data: a local stamp
+# lands hours outside the moments around each cut, and puts the later release
+# before the earlier one.
+#
+history utc
+release 1.0.0
+commit east
+before=$(date -u +%Y-%m-%d-%H-%M-%SZ)
+TZ=XST-14 expect 0 "a release cut fourteen hours east of UTC" -- $MK repo-tag-patch
+commit west
+TZ=YST11 expect 0 "the next, cut eleven hours west" -- $MK repo-tag-patch
+after=$(date -u +%Y-%m-%d-%H-%M-%SZ)
+east=$(git tag -l 'release-1.0.1+*'); east=${east#*+}
+west=$(git tag -l 'release-1.0.2+*'); west=${west#*+}
+for stamp in "$east" "$west" ; do
+    case "$stamp" in
+        [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[0-9][0-9]Z) passes=$((passes+1)) ;;
+        *) fail "the stamp '$stamp' is not YYYY-MM-DD-HH-MM-SSZ" ;;
+    esac
+done
+printf '%s\n' "$before" "$east" "$west" "$after" | LC_ALL=C sort -c 2>/dev/null && passes=$((passes+1)) \
+    || fail "stamps $east then $west are not UTC, cut between $before and $after"
+
 history none
 commit only
 git tag release-notes

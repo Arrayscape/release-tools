@@ -10,7 +10,9 @@
 #                                          from, as html, txt or json
 #
 # Releases are tags named release-MAJOR.MINOR.PATCH+STAMP, where STAMP is the
-# time the tag was cut (release-1.4.0+2026-09-24-22-17-12). The prefix is not a
+# time the tag was cut, in UTC, with a Z to say so
+# (release-1.4.0+2026-09-24-22-17-12Z). Tags cut before the stamp was UTC carry
+# the local time of the machine that cut them, and no Z. The prefix is not a
 # setting: every release tool matches 'release-*', and a project that tags its
 # releases some other way is not using these tools.
 #
@@ -359,7 +361,7 @@ function txt_mkversion {
 # type -- version-make-* emits the semver and nothing else, and must keep doing
 # exactly that. Here the format is still the suffix, so the two read the same:
 #
-#   version-make-txt     1.4.0+2026-09-24-22-17-12
+#   version-make-txt     1.4.0+2026-09-24-22-17-12Z
 #   buildinfo-make-txt   that, plus describe / commit / branch / dirty /
 #                        untracked / built
 #
@@ -384,7 +386,7 @@ function buildinfo_fetch {
 	#
 	# For people: what an untagged build is, in one line. The nearest release,
 	# the commits since it, the commit and -dirty, as in
-	# release-1.4.0+2026-09-24-22-17-12-3-g1a2b3c4-dirty. Just the release on
+	# release-1.4.0+2026-09-24-22-17-12Z-3-g1a2b3c4-dirty. Just the release on
 	# a release, and just the commit with no release behind it.
 	#
 	# Never the version. git resolves a name ending in -g<hash> to that commit,
@@ -530,7 +532,12 @@ function main {
 	local cmd="${1}"
 	shift
 
-	local now="$(date "+%Y-%m-%d-%H-%M-%S")"
+	#
+	# UTC, and the Z says so. In local time, with no zone, releases cut by a CI
+	# runner and on a laptop disagree by hours, and a later release can carry
+	# an earlier stamp.
+	#
+	local now="$(date -u "+%Y-%m-%d-%H-%M-%SZ")"
 
 	case "${cmd}" in
 	verify-tag)

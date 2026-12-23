@@ -20,7 +20,7 @@ so that "is this issue fixed?" has an answer nobody has to remember.
    stays open. From a browser session, the **Record a fix** button does the
    same thing.
 3. **Deploying to staging cuts a release.** `mkversion repo-tag-patch` tags
-   the commit `release-1.4.1+<timestamp>`; `issue-sync` writes that release
+   the commit `release-1.4.1+<UTC timestamp>Z`; `issue-sync` writes that release
    into each fixed issue's *Fixed in release* field and files it under a
    milestone for the release; then the project builds once and deploys.
 4. **A person checks each fix on staging** and types the build they checked
@@ -105,7 +105,7 @@ the version in one place:
 
 ```make
 # A release tag of the release-tools repository.
-RELEASE_TOOLS_VERSION := release-X.Y.Z+YYYY-MM-DD-HH-MM-SS
+RELEASE_TOOLS_VERSION := release-X.Y.Z+YYYY-MM-DD-HH-MM-SSZ
 RELEASE_TOOLS_REPO    ?= https://github.com/Arrayscape/release-tools.git
 
 release-tools:
@@ -167,7 +167,7 @@ At `staging.version-url` and `production.version-url`, JSON whose `version` is
 the release tag the running build was made from:
 
 ```json
-{"version": "release-1.4.1+2026-09-24-22-17-12", "describe": "…", "commit": "…", "dirty": false}
+{"version": "release-1.4.1+2026-09-24-22-17-12Z", "describe": "…", "commit": "…", "dirty": false}
 ```
 
 Only `version` is read. `mkversion buildinfo-make-json FILE` writes such a file
@@ -177,7 +177,7 @@ that as "not reporting a release".
 
 Its `describe` says what a build is, for people: the nearest release, the
 commits since it, the commit and `-dirty`, as
-`release-1.4.1+2026-09-24-22-17-12-3-g1a2b3c4-dirty`. No tool reads it. git
+`release-1.4.1+2026-09-24-22-17-12Z-3-g1a2b3c4-dirty`. No tool reads it. git
 takes a name ending in `-g<hash>` to be that commit, so the tools check that a
 tag exists with `git show-ref`, which does not do that.
 
@@ -191,7 +191,7 @@ and leaves nothing behind in Docker. The tests never touch the network;
 
 This repository is released the way it releases a project: on `main`, clean
 and pushed, `bin/mkversion repo-tag-patch` (or `-minor`, `-major`) tags it
-`release-X.Y.Z+<date and time>` and pushes that one tag. `install` refuses to
+`release-X.Y.Z+<date and time in UTC>Z` and pushes that one tag. `install` refuses to
 install from anything but such a tag unless given `--unreleased`.
 
 ## License
