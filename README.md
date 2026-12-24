@@ -85,7 +85,9 @@ You need bash 3.2 or later, git, jq, curl, and the GitHub CLI (`gh`), signed in.
    `<install.hooks-dir>` and the workflows into `.github/workflows`, and
    writes `<install.tools-dir>/release-tools.manifest`: the version, and a
    digest of every file.
-3. Commit the installed files and `release-tools.ini` in your project.
+3. Commit the installed files and `release-tools.ini` in your project, and
+   merge them to the default branch: GitHub shows the two workflows only from
+   there. [GITHUB.md](GITHUB.md) has the rest of what GitHub needs.
 4. Enable the hooks once per clone:
    `git config core.hooksPath release-tools/hooks`.
 5. Run `release-tools/release-tools check` as part of your project's lint. It
@@ -166,15 +168,21 @@ prints one for a Makefile or workflow.
 
 ## What GitHub needs
 
-- **Two organization issue fields, both type text**, named as
-  `issues.fixed-field` and `issues.verified-field`. GitHub caps their names at
-  25 characters. Not a dropdown — see DECISIONS.md.
+[GITHUB.md](GITHUB.md) has the steps, who can take each one, and the deploy
+and promote workflows a project with sites writes itself. In short:
+
+- **A repository owned by an organization**, with **two organization issue
+  fields, both type text**, named as `issues.fixed-field` and
+  `issues.verified-field`, pinned so they show. Not a dropdown — see
+  DECISIONS.md.
 - **The label** named as `issues.target-label`.
-- **A token that can write organization issue fields, for `issue-sync`.** The
-  workflow's own `GITHUB_TOKEN` cannot even read them. A GitHub App with
-  `issue_fields: write`, `issues: write` and `metadata: read`, minted per run
-  with `actions/create-github-app-token`, is the narrowest thing that can.
-- Record a fix needs only `contents: write`, which `GITHUB_TOKEN` has.
+- **Write access for whoever checks fixes**: GitHub lets only them set an
+  issue field.
+- **Actions turned on**, and the two installed workflows on the default
+  branch.
+- **A GitHub App** whose token a workflow gives `issue-sync`, `issue-gate`,
+  `issue-close` and `target-release`. The workflow's own `GITHUB_TOKEN` has no
+  organization permissions, so it cannot read the fields.
 
 ## What each environment must serve
 

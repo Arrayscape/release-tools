@@ -110,15 +110,19 @@ still live."
 fi
 
 # Promoting is not deploying, and the person reading this knows the difference
-# by the button they pressed rather than by the target name. A library or tool
-# does neither.
+# by the button they pressed rather than by the target name. Production gets a
+# build only by promotion, so a run pointed at it is one, whatever make target
+# it stopped in -- or none, when the gate refused before make ran. A library
+# or tool does neither.
+promoting=
+case "$target" in *promote*) promoting=1 ;; esac
+[ "$site" != "$RT_production_name" ] || promoting=1
 if ! rt_deploys ; then
     noun="The $site run" ; tnoun="Run"
+elif [ -n "$promoting" ] ; then
+    noun="The promotion" ; tnoun="Promote"
 else
-    case "$target" in
-        *promote*) noun="The promotion" ; tnoun="Promote" ;;
-        *)         noun="The deploy"    ; tnoun="Deploy"  ;;
-    esac
+    noun="The deploy"    ; tnoun="Deploy"
 fi
 
 # ---- the annotation -------------------------------------------------------

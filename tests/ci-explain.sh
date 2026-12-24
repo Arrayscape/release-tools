@@ -39,6 +39,14 @@ expect 0 "the gate refusing" -- run "$T/gate.log" live "Promote"
 said "it is the promotion" "The promotion did not finish"
 said "names the field to set" "Verified in release"
 
+cat > "$T/refused.log" <<'EOF'
+still outstanding:
+  #12   not verified     a title
+EOF
+expect 0 "the gate refusing outside make" -- run "$T/refused.log" live "Promote"
+said "a run pointed at production is a promotion" "The promotion did not finish"
+said "titled so" "::error title=Promote failed::"
+
 expect 0 "a missing log is not a second failure" -- run "$T/nothing.log" test step
 
 mv release-tools.ini "$T/cfg"
