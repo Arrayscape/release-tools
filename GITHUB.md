@@ -22,10 +22,11 @@ runs the issue tools in a workflow: see [A library or tool](#a-library-or-tool).
 
 ## The repository
 
-The fixed and verified records are organization issue fields, and only an
-organization has those. A repository owned by a personal account cannot use
-the tools. `github.repo` names the repository, and its owner is the
-organization that holds the fields.
+The fixed and verified records are issue fields, which belong to the account
+that owns the repository. Personal accounts have issue fields too, but the
+tools look them up through the organization's API, so the repository has to be
+owned by an organization. `github.repo` names the repository, and its owner is
+the organization that holds the fields.
 
 ## The issue fields
 
@@ -112,15 +113,17 @@ Developer settings > GitHub Apps > New GitHub App**.
 - Any name and homepage URL. No webhook: clear **Active** under Webhook.
 - **Repository permissions:** Issues, *Read and write*. Metadata, *Read-only*,
   is added by itself.
-- **Organization permissions:** Issue Fields, *Read and write*.
+- **Organization permissions:** Issue Fields, *Read-only*.
 - **Where can this GitHub App be installed:** only on this account.
 
-Those are the permissions the tools have been run with. Nothing else: the
-release tag is pushed with the workflow's own `GITHUB_TOKEN`, so the App
-needs no `contents` permission. That matters because anyone with write access
-can push a branch whose workflow prints a secret: what the key can do is what
-any writer can do with it, and here that is issue bookkeeping and nothing
-more.
+Nothing more. Anyone with write access can push a branch whose workflow
+prints a secret, so what the key can do, any writer can do. The tools only
+look the fields up, which is the read permission. Setting a field's value on
+an issue, like setting its milestone, comes under Issues. *Read and write* on
+Issue Fields would also let the key change or delete the organization's field
+definitions, for every repository at once. The release tag is pushed with the
+workflow's own `GITHUB_TOKEN`, so the App needs no `contents` permission
+either.
 
 Then:
 
@@ -156,6 +159,13 @@ not install them. What they must do around the deploy, and in what order, is
 the same everywhere. Below are the two, with your own build and deploy as
 `make deploy-staging` and `make promote`.
 
+**Both workflows share one concurrency group.** A promotion checks the build
+staging is serving, then puts staging's build on production. A deploy that
+finished between the two would put a build on production that nobody
+checked. In one group, a deploy waits for a promotion to finish, and the
+other way round. `queue: max` keeps every waiting run: without it a group
+holds one waiting run, and a newer one cancels it.
+
 ### Deploy staging
 
 In this order:
@@ -189,10 +199,12 @@ on:
         default: none
         options: [patch, minor, major, none]
 
-# One at a time, and never cancelled halfway.
+# Shared with Promote production, so neither runs while the other does.
+# Never cancelled halfway, and nothing waiting is dropped.
 concurrency:
-  group: deploy-staging
+  group: deploy-and-promote
   cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: write   # mkversion pushes the release tag
@@ -250,19 +262,21 @@ jobs:
 In this order:
 
 1. **Check out `main`, with every commit and tag**, as for the deploy.
-2. **`issue-gate`**, unless the person promoting has chosen to skip it, for a
+2. **Note what staging and production serve, first.** Staging's release is
+   the one the gate is about to check. Production's is gone after the swap,
+   and it is the lower end of the window the last step needs.
+3. **`issue-gate`**, unless the person promoting has chosen to skip it, for a
    hotfix or when the gate itself is broken. It asks staging and production
    what they serve and refuses unless every fix between them is verified.
-3. **Note what staging and production serve, before the swap.** Afterwards
-   production's previous release is gone, and it is the lower end of the
-   window the next step needs. Pass staging's release on as well, rather
-   than reading production again after the swap, which may not have switched
-   yet.
-4. **Promote the build staging runs.** Production never gets a build of its
+4. **Refuse if staging has changed since step 2.** The shared group keeps
+   this project's own deploy workflow out, but not a deploy from anywhere
+   else.
+5. **Promote the build staging runs.** Production never gets a build of its
    own.
-5. **`target-release clear` and `issue-close`, with `--since` the previous
-   release.** Both are advisory: a failure there leaves a label or an open
-   issue, not a bad deploy.
+6. **`target-release clear` and `issue-close`, with `--since` production's
+   previous release and the release staging served.** Not production read
+   again after the swap: it may not have switched yet. Both are advisory: a
+   failure there leaves a label or an open issue, not a bad deploy.
 
 ```yaml
 name: Promote production
@@ -275,9 +289,11 @@ on:
         type: boolean
         default: false
 
+# Shared with Deploy staging: see above.
 concurrency:
-  group: promote-production
+  group: deploy-and-promote
   cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: read
@@ -309,9 +325,14 @@ jobs:
         run: |
           set -o pipefail
           {
-              [ "$ALLOW_UNVERIFIED" = true ] || release-tools/issue-gate
               rel=$(release-tools/release-tools serving staging)
               prev=$(release-tools/release-tools serving production)
+              [ "$ALLOW_UNVERIFIED" = true ] || release-tools/issue-gate
+              now=$(release-tools/release-tools serving staging)
+              if [ "$now" != "$rel" ] ; then
+                  echo "Staging changed from $rel to $now while the gate ran. Nothing was promoted."
+                  exit 1
+              fi
               make promote
               if [ -n "$prev" ] ; then
                   release-tools/target-release clear --since "$prev" "$rel" || true
@@ -333,8 +354,9 @@ worth adding: a promotion started from the wrong tab then fails instead.
 
 ### Both
 
-- **One run at a time**, with `cancel-in-progress: false`: a deploy stopped
-  halfway is worse than a queue.
+- **One concurrency group for both**, with `cancel-in-progress: false` and
+  `queue: max`: a deploy stopped halfway is worse than a queue, and a deploy
+  during a promotion can put an unchecked build on production.
 - **`set -o pipefail` before `tee`.** A step with no `shell:` runs under
   `bash -e`, without `pipefail`, so without it the step's result is `tee`'s,
   and every failure reads as a success.
