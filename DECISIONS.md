@@ -144,6 +144,40 @@ production now serves and not in the one it served before. "Is this fix in
 production" is true forever once true, so without the lower bound every
 promotion would sweep up every issue ever fixed.
 
+## A library or tool has no sites
+
+Not every project deploys. A library or a tool — this repository is one — is
+installed by other projects, and its release is live as soon as its tag is
+pushed: anyone can install it. Its fixes are checked afterwards, in a project
+that uses the release. The questions are the same — which release has the
+fix, has anyone checked it, is the issue done — but every tool that answered
+them began by asking a staging or production site, and there is none.
+
+So `deploy.environments` says which kind of project it is: `staging
+production`, or `none`. It is a setting rather than something read from the
+site settings being left out, because a missing setting is otherwise always a
+mistake, and the tools say so. With `none`, the settings for sites are not
+merely unused but refused: they would sit in the file unread, like a misspelt
+one.
+
+With no two sites to compare, there is no window, so the issue's own state
+takes its place: `issue-gate` asks about every open issue whose fix is in a
+release, and `issue-close` closes each one whose check covers its fix. The
+order is reversed from a site's, where checking comes before going live; here
+going live comes first and the check is the last thing to happen, so it is
+what the close follows. Closed still means live and checked.
+
+A window was also what kept a promotion from closing an issue reopened since
+its first fix: it was outside the window. Asking only about open issues has no
+such guard, and a reopened issue's old tag and old check would close it again
+on the next run. So both tools leave a reopened issue to a person. The tags are
+lightweight and carry no date, so whether its fix came before or after the
+reopening is not something the tools can tell.
+
+`target-release clear` needs a window too, and here one is easy to find:
+every release is live as soon as it is tagged, so the window is the release
+just cut and the one before it in its history.
+
 ## "Wanted next" is a label
 
 What someone wants in the next release is a third fact, separate from what
@@ -245,6 +279,10 @@ the tools see.
 The file is read, never executed. A settings file that was sourced as shell
 would run whatever it contained, on a runner holding a token.
 
+The one exception to "every setting required" is a library or tool, which sets
+`deploy.environments = none` and leaves out the settings for sites. It still
+says so in a setting, so a missing setting is still always a mistake.
+
 ## Copies, installed at a version, checked for edits
 
 Each project carries the tools it runs, installed by `install` from a tagged
@@ -292,7 +330,8 @@ CI runner's, is not asked.
 ## Released with its own mkversion
 
 This repository's releases are tagged by its own `mkversion repo-tag-*`, the
-same way a project's are. The tagging path then runs on every release of the
+same way a project's are, and its issues are kept by its own tools, with
+`deploy.environments = none`. The tagging path then runs on every release of the
 tools, not only in the tests, and the version a project pins has the same form
 as the releases it makes itself: `release-X.Y.Z+<date and time>`, not `vX.Y.Z`.
 While the major version is 0, any release may change a setting or a command.

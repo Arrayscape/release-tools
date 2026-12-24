@@ -26,8 +26,8 @@
 # that must not depend on reading release-tools.ini: a git hook should never
 # fail because the settings file is broken, and a workflow should not need it to
 # know who to assign. Those are install.tools-dir, install.hooks-dir,
-# issues.assignee and staging.name. After changing one, install again; `check`
-# fails until you do.
+# issues.assignee, deploy.environments and staging.name. After changing one,
+# install again; `check` fails until you do.
 #
 # Files a previous install put there that this version no longer has are
 # removed, and so are a previous install's files in a folder the settings no
@@ -84,10 +84,19 @@ MANIFEST="$RT_tools_dir/release-tools.manifest"
 sed_value() {   # escape a value for the right-hand side of s|...|...|
     printf '%s' "$1" | sed 's/[\\|&]/\\&/g'
 }
+#
+# What comes after recording a fix, for the Record a fix button to say: with
+# sites, deploying to staging cuts the release; a library or tool cuts one.
+#
+if rt_deploys ; then
+    next_step="**Deploy $RT_staging_name**, which records this fix into the release it builds."
+else
+    next_step="**cut a release** (mkversion repo-tag-patch, then issue-sync), which files this fix under it."
+fi
 SUBST="s|@@TOOLS_DIR@@|$(sed_value "$RT_tools_dir")|g
 s|@@HOOKS_DIR@@|$(sed_value "$RT_hooks_dir")|g
 s|@@ASSIGNEE@@|$(sed_value "$RT_assignee")|g
-s|@@STAGING_NAME@@|$(sed_value "$RT_staging_name")|g"
+s|@@NEXT_STEP@@|$(sed_value "$next_step")|g"
 
 #
 # What goes where. Listed here, not globbed at the destination, so the manifest
@@ -138,9 +147,7 @@ new_manifest="$tmp/manifest"
     echo "# Written by release-tools install. Do not edit: install again instead."
     echo "version $version"
     echo "commit $commit"
-    printf 'install.tools-dir=%s\ninstall.hooks-dir=%s\nissues.assignee=%s\nstaging.name=%s\n' \
-        "$RT_tools_dir" "$RT_hooks_dir" "$RT_assignee" "$RT_staging_name" \
-        | rt_sha256 - | sed 's/^/settings /'
+    rt_installed_settings | rt_sha256 - | sed 's/^/settings /'
 } > "$new_manifest"
 
 #

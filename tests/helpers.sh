@@ -82,6 +82,7 @@ name = live
 version-url = http://127.0.0.1:9/production.json
 
 [deploy]
+environments = staging production
 live-marker = new version serving:
 
 [install]
@@ -90,16 +91,58 @@ hooks-dir = release-tools/hooks
 EOF
 }
 
-# make_project DIR -- a repository with a bare origin, settings, the tools
-# installed and committed, and main pushed.
+# library_settings DIR -- turn DIR's settings into a library's: no sites.
+library_settings() {
+    git config -f "$1/release-tools.ini" deploy.environments none
+    git config -f "$1/release-tools.ini" --unset deploy.live-marker
+    git config -f "$1/release-tools.ini" --remove-section staging
+    git config -f "$1/release-tools.ini" --remove-section production
+}
+
+# make_project DIR [library] -- a repository with a bare origin, settings, the
+# tools installed and committed, and main pushed. A library has no sites.
 make_project() {
     local d=$1
     git init -q --bare "$d.origin.git"
     git init -q -b main "$d"
     write_settings "$d"
+    [ "${2:-}" != library ] || library_settings "$d"
     "$ROOT/install" --unreleased "$d" >/dev/null
     git -C "$d" add -A
     git -C "$d" commit -q -m "install the release tools"
     git -C "$d" remote add origin "$d.origin.git"
     git -C "$d" push -q origin main
+}
+
+# fake_gh -- put a gh on PATH that answers from files in $FAKE_GH and writes
+# down, in $FAKE_GH/changes, what it was asked to change. The tests then run
+# with or without gh, and never on the network.
+#
+#   labels.json     gh label list
+#   open.json       the open issues        all.json   every issue
+#   issue-N.json    issue N
+fake_gh() {
+    FAKE_GH=$T/gh
+    export FAKE_GH
+    mkdir -p "$T/bin" "$FAKE_GH"
+    cat > "$T/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+repo=repos/example-org/example-repo
+case "$1 ${2:-}" in
+    "auth status") exit 0 ;;
+    "label list")  cat "$FAKE_GH/labels.json" ;;
+    "issue close"|"issue edit") printf '%s\n' "$*" >> "$FAKE_GH/changes" ;;
+    api*)
+        shift; [ "$1" != --paginate ] || shift
+        case "$1" in
+            "$repo/issues?state=open&per_page=100") cat "$FAKE_GH/open.json" ;;
+            "$repo/issues?state=all&per_page=100")  cat "$FAKE_GH/all.json" ;;
+            "$repo/issues/"[0-9]*) cat "$FAKE_GH/issue-${1##*/}.json" 2>/dev/null ;;
+            *) echo "fake gh: no answer for api $1" >&2; exit 1 ;;
+        esac ;;
+    *) echo "fake gh: not faked: $*" >&2; exit 1 ;;
+esac
+EOF
+    chmod +x "$T/bin/gh"
+    PATH="$T/bin:$PATH"
 }

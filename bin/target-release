@@ -6,6 +6,12 @@
 #   target-release clear --since PREV [REL]
 #                                     unlabel what the window PREV..REL delivered
 #
+# With sites, REL defaults to what production serves, and PREV has to be given:
+# what production served before the promotion is not written down anywhere.
+# For a library or tool (deploy.environments = none), every release is live as
+# soon as it is tagged, so REL defaults to HEAD's release tag, as for `check`,
+# and PREV to the release before it.
+#
 # Three facts about an issue, each with its own home:
 #
 #   issues.target-label    wanted   by hand, by whoever is asking  <- this tool
@@ -26,10 +32,10 @@
 # removes one, and only for work that demonstrably shipped in a given window.
 #
 # Settings: github.repo, issues.target-label, issues.fixed-field,
-# production.name, production.version-url. Reasons: DECISIONS.md in the
-# release-tools repository.
+# deploy.environments, and with sites production.name, production.version-url.
+# Reasons: DECISIONS.md in the release-tools repository.
 #
-# usage: target-release [queue | check [REL] | clear --since PREV [REL]]
+# usage: target-release [queue | check [REL] | clear [--since PREV] [REL]]
 set -euo pipefail
 
 . "$(dirname "$0")/release-tools-lib.sh"
@@ -175,31 +181,49 @@ clear)
             *) rel=$1; shift ;;
         esac
     done
-    [ -n "$prev" ] || {
-        echo "target-release: clear needs --since RELEASE -- the release $PRODUCTION was" >&2
-        echo "            serving BEFORE this promotion. Without it there is no window," >&2
-        echo "            and clearing on ancestry alone erases asks that never shipped." >&2
-        exit 2; }
-    rel=${rel:-$(rt_serving production)}
-    [ -n "$rel" ] || { echo "target-release: no release given and could not read what $PRODUCTION serves" >&2; exit 2; }
-    for t in "$rel" "$prev" ; do
+    if rt_deploys ; then
+        [ -n "$prev" ] || {
+            echo "target-release: clear needs --since RELEASE -- the release $PRODUCTION was" >&2
+            echo "            serving BEFORE this promotion. Without it there is no window," >&2
+            echo "            and clearing on ancestry alone erases asks that never shipped." >&2
+            exit 2; }
+        rel=${rel:-$(rt_serving production)}
+        [ -n "$rel" ] || { echo "target-release: no release given and could not read what $PRODUCTION serves" >&2; exit 2; }
+    else
+        #
+        # Every release is live once tagged, so the release cut just now and
+        # the one before it are the window, and both are in the history.
+        #
+        rel=${rel:-$(git tag --points-at HEAD --list 'release-[0-9]*' | head -1)}
+        [ -n "$rel" ] || { echo "target-release: no release given and HEAD carries no release tag" >&2; exit 2; }
+        git show-ref -q --verify "refs/tags/$rel" || {
+            echo "target-release: '$rel' is not a tag in this clone -- fetch, or name the release" >&2
+            exit 2; }
+        # Nothing before a first release: everything in it is new.
+        [ -n "$prev" ] || prev=$(rt_release_before "$rel") || prev=
+    fi
+    for t in "$rel" $prev ; do
         git show-ref -q --verify "refs/tags/$t" || {
             echo "target-release: '$t' is not a tag in this clone -- fetch, or name the release" >&2
             exit 2; }
     done
     if [ "$prev" = "$rel" ] ; then
-        echo "  $prev is already what $PRODUCTION serves -- nothing was promoted, nothing to clear"
+        if rt_deploys ; then
+            echo "  $prev is already what $PRODUCTION serves -- nothing was promoted, nothing to clear"
+        else
+            echo "  $prev and $rel are the same release -- nothing to clear"
+        fi
         exit 0
     fi
-    echo "  removing '$LABEL' from what $prev..$rel delivered"
+    echo "  removing '$LABEL' from what ${prev:-(the start)}..$rel delivered"
     echo
     cleared=0; kept=0
     while read -r row ; do
         [ -n "$row" ] || continue
         n=$(jq -r .n <<<"$row")
-        if shipped_in "$n" "$rel" && ! shipped_in "$n" "$prev" ; then
+        if shipped_in "$n" "$rel" && { [ -z "$prev" ] || ! shipped_in "$n" "$prev" ; } ; then
             gh issue edit "$n" --repo "$REPO" --remove-label "$LABEL" >/dev/null
-            printf '  #%-5s unlabelled  (delivered by this promotion)\n' "$n"
+            printf '  #%-5s unlabelled  (delivered by this %s)\n' "$n" "$(rt_deploys && echo promotion || echo release)"
             cleared=$((cleared+1))
         else
             kept=$((kept+1))

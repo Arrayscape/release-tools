@@ -95,6 +95,36 @@ rm "$INI"
 expect 2 "no settings file stops the tool" -- "$RT" config github.repo
 said "says what to do" "release-tools.ini.example"
 
+#
+# deploy.environments: a site has staging and production, a library has neither.
+#
+edit '/^environments/d'
+expect 2 "deploy.environments is required" -- "$RT" config github.repo
+said "names it" "missing: deploy.environments"
+not_said "and not the settings it decides" "staging.name"
+
+edit 's/^environments = .*/environments = staging/'
+expect 2 "deploy.environments takes two values" -- "$RT" config github.repo
+said "names them" "must be 'staging production' or 'none', not 'staging'"
+
+edit 's/^environments = .*/environments = staging    production/'
+expect 0 "any run of spaces between the two" -- "$RT" config deploy.environments
+said "read as one" "staging production"
+
+edit '/^\[staging\]/,/^version-url/d'
+expect 2 "a site needs its staging settings" -- "$RT" config github.repo
+said "names them" "missing: staging.name staging.version-url"
+
+edit 's/^environments = .*/environments = none/'
+expect 2 "a library may not have them" -- "$RT" config github.repo
+said "names the first" "deploy.environments is none, so staging.name is never read. Remove it."
+
+edit 's/^environments = .*/environments = none/' '/^live-marker/d' '/^\[staging\]/,/^\[deploy\]/{/^\[deploy\]/!d;}'
+expect 0 "a library without them is complete" -- "$RT" config deploy.environments
+said "and reads as none" "none"
+expect 2 "release-tools serving has nothing to ask" -- "$RT" serving staging
+said "and says why" "there is no staging or production to ask"
+
 cp "$T/good.ini" "$INI"
 expect 2 "an unknown name for config" -- "$RT" config repo
 said "names it" "no setting named 'repo'"

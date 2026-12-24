@@ -2,10 +2,10 @@
 #
 # The fixes/N and partial/N tags are the record the release process runs on:
 # issue-sync derives which release contains each fix from them, issue-gate
-# decides from them who has to verify what before a promotion, and issue-close
-# closes a fixes/N when the promotion puts it live. An untagged fix is
-# therefore invisible -- it ships, nobody is asked to check it, and its issue
-# stays open with no record of why.
+# decides from them who has to verify what, and issue-close closes a fixes/N
+# once it is live and checked. An untagged fix is therefore invisible -- it
+# ships, nobody is asked to check it, and its issue stays open with no record
+# of why.
 #
 # WHY THIS NEEDS A BUTTON AT ALL. `fixes` pushes the tag itself, which is enough
 # from a laptop and can be impossible from a browser. A Claude Code session on
@@ -202,8 +202,8 @@ jobs:
             echo "this button again with the right issue or commit and tick *the tag"
             echo "already exists*. Nothing has been deployed either way."
             echo
-            echo "Next: **Deploy @@STAGING_NAME@@**, which records this fix into the release"
-            echo "it builds. Until then the issue has a tag and no release."
+            echo "Next: @@NEXT_STEP@@"
+            echo "Until then the issue has a tag and no release."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Why it stopped
@@ -212,8 +212,8 @@ jobs:
           {
             echo "## Nothing was recorded"
             echo
-            echo "No tag reached GitHub, nothing was deployed, and both sites are"
-            echo "serving exactly what they were serving before. The step log above"
+            echo "No tag reached GitHub and nothing was deployed: everything is as it"
+            echo "was before. The step log above"
             echo "says which check refused it; the usual causes are a wrong issue"
             echo "number, a commit that is not on \`main\` yet, or a tag that already"
             echo "exists on that issue — for the last one, press the button again and"

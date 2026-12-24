@@ -3,6 +3,7 @@
 #
 #   release-tools config SECTION.KEY         print one setting
 #   release-tools serving staging|production what that environment reports it is serving
+#                                            (a project with sites only)
 #   release-tools check                      settings complete, installed files unchanged,
 #                                            hooks pointed at the installed ones
 #
@@ -17,7 +18,7 @@
 # two projects' versions of one tool drift apart, so `check` fails if any
 # installed file differs from what was installed, or if a setting that install
 # wrote into the files (install.tools-dir, install.hooks-dir, issues.assignee,
-# staging.name) has changed since. The fix in either case is to install again,
+# deploy.environments, staging.name) has changed since. The fix in either case is to install again,
 # after making the change in the release-tools repository if it was a change to
 # a tool.
 #
@@ -62,11 +63,10 @@ check)
     bad=0
     version=$(awk '$1 == "version" { print $2 }' "$manifest")
     want_settings=$(awk '$1 == "settings" { print $2 }' "$manifest")
-    have_settings=$(printf 'install.tools-dir=%s\ninstall.hooks-dir=%s\nissues.assignee=%s\nstaging.name=%s\n' \
-        "$RT_tools_dir" "$RT_hooks_dir" "$RT_assignee" "$RT_staging_name" | rt_sha256 -)
+    have_settings=$(rt_installed_settings | rt_sha256 -)
     if [ "$want_settings" != "$have_settings" ] ; then
-        echo "release-tools: install.tools-dir, install.hooks-dir, issues.assignee or staging.name" >&2
-        echo "               changed since the install" >&2
+        echo "release-tools: install.tools-dir, install.hooks-dir, issues.assignee," >&2
+        echo "               deploy.environments or staging.name changed since the install" >&2
         bad=1
     fi
 

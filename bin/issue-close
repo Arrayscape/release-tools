@@ -1,10 +1,18 @@
 #!/usr/bin/env bash
-# Close the issues whose fixes have just reached production.
+# Close the issues whose fixes are live and checked.
 #
-#   issue-close --since PREV [REL] [--dry-run]
+#   issue-close --since PREV [REL] [--dry-run]    with sites
+#   issue-close [--dry-run]                       a library or tool
 #
-# PREV is the release production served before the promotion; REL is the one
+# WITH SITES (deploy.environments = staging production), it runs after a
+# promotion. PREV is the release production served before it; REL is the one
 # it serves now, and is read from production when not given.
+#
+# FOR A LIBRARY OR TOOL (deploy.environments = none), a release is live as soon
+# as its tag is pushed, so there is no promotion to wait for: the check is the
+# last thing to happen. It closes each open issue whose fixes/N is in a release
+# and whose verification covers it, and takes no releases. Run it after
+# recording a verification; a second run changes nothing.
 #
 # WHY A MACHINE DOES THIS. Everything else about a fix is derived: which release
 # contains it comes from its fixes/N tag (issue-sync), and whether anyone
@@ -25,19 +33,26 @@
 #     hurry must not close an issue nobody looked at.
 #   * Anything already closed, by whatever route.
 #
-# THE WINDOW, same as issue-gate and `target-release clear`: in the release
-# production now serves AND NOT in the one it served before. "Is the fix an
-# ancestor of production" is true forever once true, so without the lower
-# bound every promotion would sweep up every issue ever fixed.
+#   * For a library or tool, a reopened issue. Its tag and its check are
+#     still there from the first time, and would close it again; a person
+#     closes it once it has been checked again.
+#
+# THE WINDOW, with sites, same as issue-gate and `target-release clear`: in the
+# release production now serves AND NOT in the one it served before. "Is the
+# fix an ancestor of production" is true forever once true, so without the
+# lower bound every promotion would sweep up every issue ever fixed -- including
+# one reopened since. A library or tool has no promotion to take a window from,
+# so it asks only about open issues, and leaves the reopened ones alone.
 #
 # Advisory by design. It runs after the swap, and a failure here leaves an
 # issue open, which is a bookkeeping problem and not a bad deploy.
 #
 # Settings: github.repo, issues.verified-field, issues.unverified-value,
-# production.name, production.version-url. Reasons: DECISIONS.md in the
-# release-tools repository.
+# deploy.environments, and with sites production.name, production.version-url.
+# Reasons: DECISIONS.md in the release-tools repository.
 #
-# usage: issue-close --since PREV [REL] [--dry-run]
+# usage: issue-close --since PREV [REL] [--dry-run]    with sites
+#        issue-close [--dry-run]                       a library or tool
 set -euo pipefail
 
 . "$(dirname "$0")/release-tools-lib.sh"
@@ -53,77 +68,118 @@ while [ $# -gt 0 ] ; do
     esac
 done
 
-[ -n "$prev" ] || {
-    echo "issue-close: needs --since RELEASE -- what production served BEFORE this" >&2
-    echo "             promotion. Without it there is no window, and closing on" >&2
-    echo "             ancestry alone sweeps up every issue ever fixed." >&2
-    exit 2; }
-
 rt_init
-rt_need gh jq curl
+rt_need gh jq
 
 REPO=$RT_repo
-PRODUCTION=$RT_production_name
+closed=0; left=0
 
-rel=${rel:-$(rt_serving production)}
-[ -n "$rel" ] || {
-    echo "issue-close: no release given and could not read what $PRODUCTION serves" >&2
-    exit 2; }
+# close_issue N VERIFIED COMMENT -- close one issue, or say it would be.
+close_issue() {
+    if [ -n "$dry" ] ; then
+        printf '  #%-5s would close (verified in %s)\n' "$1" "$2"
+    else
+        gh issue close "$1" --repo "$REPO" --comment "$3" >/dev/null
+        printf '  #%-5s closed      (verified in %s)\n' "$1" "$2"
+    fi
+    closed=$((closed+1))
+}
 
-for t in "$rel" "$prev" ; do
-    git show-ref -q --verify "refs/tags/$t" || {
-        echo "issue-close: '$t' is not a tag in this clone -- fetch, or name the release" >&2
+leave_open() {   # leave_open N WHY
+    printf '  #%-5s left open   (%s)\n' "$1" "$2"
+    left=$((left+1))
+}
+
+if rt_deploys ; then
+    [ -n "$prev" ] || {
+        echo "issue-close: needs --since RELEASE -- what production served BEFORE this" >&2
+        echo "             promotion. Without it there is no window, and closing on" >&2
+        echo "             ancestry alone sweeps up every issue ever fixed." >&2
         exit 2; }
-done
+    rt_need curl
+    PRODUCTION=$RT_production_name
 
-if [ "$prev" = "$rel" ] ; then
-    echo "  $prev is already what $PRODUCTION serves -- nothing was promoted, nothing to close"
-    exit 0
+    rel=${rel:-$(rt_serving production)}
+    [ -n "$rel" ] || {
+        echo "issue-close: no release given and could not read what $PRODUCTION serves" >&2
+        exit 2; }
+
+    for t in "$rel" "$prev" ; do
+        git show-ref -q --verify "refs/tags/$t" || {
+            echo "issue-close: '$t' is not a tag in this clone -- fetch, or name the release" >&2
+            exit 2; }
+    done
+
+    if [ "$prev" = "$rel" ] ; then
+        echo "  $prev is already what $PRODUCTION serves -- nothing was promoted, nothing to close"
+        exit 0
+    fi
+
+    tags=$(git tag -l 'fixes/*' --merged "$rel" --no-merged "$prev")
+    [ -n "$tags" ] || { echo "  no fixes newly live in $prev..$rel -- nothing to close"; exit 0; }
+
+    echo "  closing what $prev..$rel put on $PRODUCTION"
+    echo
+
+    while read -r tag ; do
+        [ -n "$tag" ] || continue
+        n=${tag##*/}
+        fix_commit=$(git rev-list -n1 "$tag")
+
+        body=$(gh api "repos/$REPO/issues/$n" 2>/dev/null || true)
+        [ -n "$body" ] || { leave_open "$n" "could not read the issue"; continue; }
+        state=$(printf '%s' "$body" | jq -r '.state // ""')
+
+        if [ "$state" = "closed" ] ; then
+            printf '  #%-5s already closed\n' "$n"
+            continue
+        fi
+
+        v=$(rt_verified_value "$body")
+        why=$(rt_check_covers "$v" "$fix_commit") || { leave_open "$n" "${why:-not verified}"; continue; }
+        close_issue "$n" "$v" "Live on $PRODUCTION in \`$rel\`, verified in \`$v\`. Closed by the promotion."
+    done < <(printf '%s\n' "$tags")
+else
+    [ -z "$prev$rel" ] || {
+        echo "issue-close: deploy.environments is none, so there is no promotion and no" >&2
+        echo "             window to give: it closes each open issue whose released fix" >&2
+        echo "             is verified. Run it with no releases." >&2
+        exit 2; }
+
+    open=$(rt_open_issues) || {
+        echo "issue-close: could not list the open issues in $REPO" >&2
+        exit 2; }
+
+    echo "  closing the open issues whose released fix is verified"
+    echo
+
+    while read -r tag ; do
+        [ -n "$tag" ] || continue
+        n=${tag##*/}
+        case "$n" in ''|*[!0-9]*) continue ;; esac
+        row=$(printf '%s\n' "$open" | jq -c --argjson n "$n" 'select(.number == $n)')
+        [ -n "$row" ] || continue               # closed, or no such issue
+        fix_commit=$(git rev-list -n1 "$tag")
+
+        rel=$(rt_released_in "$fix_commit") || { leave_open "$n" "not in a release yet"; continue; }
+        if [ "$(jq -r '.state_reason // ""' <<<"$row")" = reopened ] ; then
+            leave_open "$n" "reopened -- a person closes it once it is checked again"
+            continue
+        fi
+        v=$(rt_verified_value "$row")
+        why=$(rt_check_covers "$v" "$fix_commit") || { leave_open "$n" "${why:-not verified}"; continue; }
+        close_issue "$n" "$v" "Released in \`$rel\`, verified in \`$v\`. Closed by issue-close."
+    done < <(git tag -l 'fixes/*')
+
+    [ "$closed$left" != 00 ] || { echo "  no open issue has a fix tagged -- nothing to close"; exit 0; }
 fi
 
-tags=$(git tag -l 'fixes/*' --merged "$rel" --no-merged "$prev")
-[ -n "$tags" ] || { echo "  no fixes newly live in $prev..$rel -- nothing to close"; exit 0; }
-
-echo "  closing what $prev..$rel put on $PRODUCTION"
 echo
-
-closed=0; left=0
-while read -r tag ; do
-    [ -n "$tag" ] || continue
-    n=${tag##*/}
-    fix_commit=$(git rev-list -n1 "$tag")
-
-    body=$(gh api "repos/$REPO/issues/$n" 2>/dev/null || true)
-    [ -n "$body" ] || { printf '  #%-5s left open   (could not read the issue)\n' "$n"; left=$((left+1)); continue; }
-    state=$(printf '%s' "$body" | jq -r '.state // ""')
-
-    if [ "$state" = "closed" ] ; then
-        printf '  #%-5s already closed\n' "$n"
-        continue
-    fi
-
-    v=$(rt_verified_value "$body")
-
-    if ! rc=$(rt_recorded_commit "$v") ; then
-        printf '  #%-5s left open   (%s)\n' "$n" "${v:-not verified}"
-        left=$((left+1)); continue
-    fi
-    if ! git merge-base --is-ancestor "$fix_commit" "$rc" 2>/dev/null ; then
-        printf '  #%-5s left open   (%s predates this fix)\n' "$n" "$v"
-        left=$((left+1)); continue
-    fi
-
-    if [ -n "$dry" ] ; then
-        printf '  #%-5s would close (verified in %s)\n' "$n" "$v"
-        closed=$((closed+1)); continue
-    fi
-
-    gh issue close "$n" --repo "$REPO" --comment \
-        "Live on $PRODUCTION in \`$rel\`, verified in \`$v\`. Closed by the promotion." >/dev/null
-    printf '  #%-5s closed      (verified in %s)\n' "$n" "$v"
-    closed=$((closed+1))
-done < <(printf '%s\n' "$tags")
-
-echo
-echo "  closed $closed, left $left open"
-[ "$left" = 0 ] || echo "  (left open: not verified, or verified against a build without the fix)"
+if [ -n "$dry" ] ; then
+    echo "  would close $closed, leave $left open"
+else
+    echo "  closed $closed, left $left open"
+fi
+if rt_deploys && [ "$left" != 0 ] ; then
+    echo "  (left open: not verified, or verified against a build without the fix)"
+fi

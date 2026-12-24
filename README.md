@@ -9,6 +9,10 @@ The deploy and the promotion themselves are each project's own: a container on
 a server, a Cloud Run service, anything. These tools are what goes around them,
 so that "is this issue fixed?" has an answer nobody has to remember.
 
+A library or tool, which other projects install and which has no site of its
+own, uses them too: its releases are published by their tags, and its fixes
+are checked in a project that uses it. This repository is one.
+
 ## How it fits together
 
 1. **Every change has an issue.** Commits link to it with `See #12`. The git
@@ -31,6 +35,14 @@ so that "is this issue fixed?" has an answer nobody has to remember.
    closes the issues that just went live, so *closed* means live and checked,
    and `target-release clear` takes the "wanted next" label off them.
 
+A library or tool sets `deploy.environments = none`. Steps 1 and 2 are the
+same. Cutting a release publishes it: `mkversion repo-tag-patch`, then
+`issue-sync`. A person checks each fix in a project that uses the release and
+records the release they checked in *Verified in release*. `issue-gate` lists
+every open issue whose fix is in a release and says whether it is verified,
+and `issue-close` closes the verified ones: with no promotion to wait for,
+*closed* still means released and checked.
+
 Why each step is the way it is: [DECISIONS.md](DECISIONS.md).
 
 ## What is here
@@ -40,8 +52,8 @@ Why each step is the way it is: [DECISIONS.md](DECISIONS.md).
 | `fixes` | Tag the commit that fixes an issue, after checking the issue exists and the commit is pushed |
 | `mkversion` | Cut and push a release tag; write version and build-info files |
 | `issue-sync` | Copy which release each fix is in onto the issues, and file per-release milestones |
-| `issue-gate` | Report whether every fix on staging has been verified; non-zero if not |
-| `issue-close` | Close the issues a promotion put live and verified |
+| `issue-gate` | Report whether every fix on staging (for a library, every released fix of an open issue) has been verified; non-zero if not |
+| `issue-close` | Close the issues whose fixes are live and verified |
 | `target-release` | List, check and clear the "wanted in the next release" label |
 | `ci-explain` | Turn a failed run's log into one plain annotation and summary, starting with whether the site changed |
 | `release-tools` | Read a setting, ask what an environment serves, check the installation |
@@ -133,7 +145,9 @@ clone does, git finds no hooks where it was told to look and runs none, and
 
 ## Settings
 
-All in `release-tools.ini`, all required. The example file explains each one.
+All in `release-tools.ini`, all required, except that a library or tool
+(`deploy.environments = none`) leaves out the ones marked "sites": nothing
+reads them, so a tool that finds one stops. The example file explains each one.
 Names are `section.key`, as git spells them, and `release-tools config NAME`
 prints one for a Makefile or workflow.
 
@@ -143,9 +157,10 @@ prints one for a Makefile or workflow.
 | `issues.fixed-field`, `issues.verified-field` | organization issue fields, both type text |
 | `issues.unverified-value` | what `issue-sync` seeds into `issues.verified-field` so it shows |
 | `issues.target-label` | `target-release` |
-| `staging.name`, `production.name` | messages and button names |
-| `staging.version-url`, `production.version-url` | where each environment reports what it serves |
-| `deploy.live-marker` | `ci-explain`: the line a deploy prints once the new version is serving |
+| `deploy.environments` | `staging production` for a site, `none` for a library or tool |
+| `staging.name`, `production.name` | sites: messages and button names |
+| `staging.version-url`, `production.version-url` | sites: where each environment reports what it serves |
+| `deploy.live-marker` | sites: `ci-explain`, the line a deploy prints once the new version is serving |
 | `issues.assignee` | Auto-assign |
 | `install.tools-dir`, `install.hooks-dir` | `install` |
 
@@ -163,8 +178,9 @@ prints one for a Makefile or workflow.
 
 ## What each environment must serve
 
-At `staging.version-url` and `production.version-url`, JSON whose `version` is
-the release tag the running build was made from:
+For a project with sites, at `staging.version-url` and
+`production.version-url`, JSON whose `version` is the release tag the running
+build was made from:
 
 ```json
 {"version": "release-1.4.1+2026-09-24-22-17-12Z", "describe": "…", "commit": "…", "dirty": false}
@@ -193,6 +209,11 @@ This repository is released the way it releases a project: on `main`, clean
 and pushed, `bin/mkversion repo-tag-patch` (or `-minor`, `-major`) tags it
 `release-X.Y.Z+<date and time in UTC>Z` and pushes that one tag. `install` refuses to
 install from anything but such a tag unless given `--unreleased`.
+
+Its issues are kept the same way, by the tools in `bin/`, as a tool's:
+its `release-tools.ini` sets `deploy.environments = none`. So `bin/fixes 12`
+records a fix, `bin/issue-sync` files it after a release, and once it has been
+checked in a project using that release, `bin/issue-close` closes it.
 
 ## License
 

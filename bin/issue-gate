@@ -1,16 +1,27 @@
 #!/usr/bin/env bash
-# Has the batch on staging been signed off, by someone who looked at a build
-# containing each fix?
+# Has each fix waiting to be finished been checked, by someone who looked at a
+# build containing it?
 #
 #   issue-gate     report; exits non-zero unless every fix is verified
 #
-# The release model is build once, test that build on staging, run the
-# identical build on production. This answers the question that model leaves
-# open -- has anybody looked yet -- from three facts, none of them remembered:
+# WITH SITES (deploy.environments = staging production), the release model is
+# build once, test that build on staging, run the identical build on
+# production. This answers the question that model leaves open -- has anybody
+# looked yet -- from three facts, none of them remembered:
 #
 #   what staging is serving   the version its own address reports
 #   what is in that release   git tag -l 'fixes/*' --merged <it> --no-merged <production's>
 #   who checked what          issues.verified-field on each issue
+#
+# FOR A LIBRARY OR TOOL (deploy.environments = none), a release is live as soon
+# as its tag is pushed, and its fixes are checked afterwards, in a project that
+# uses it. There are no two sites to take a window from, so the fixes asked
+# about are those of every OPEN issue whose fix is in a release: the issue
+# staying open is what marks the fix as not finished, since issue-close closes
+# it once the check is recorded. A fix not in any release yet is listed, and
+# not counted: there is nothing released to check. A reopened issue counts as
+# outstanding whatever it records, because its old tag and check would
+# otherwise pass it; a person closes it once it is checked again.
 #
 # The last is a recorded build, not a checkbox, and that is the point. A
 # "verified" label cannot say which build was looked at, so it survives into
@@ -49,16 +60,17 @@
 # the fix is rejected. Any build that contains it counts, though -- a later
 # release for unrelated work does not make an earlier check wrong.
 #
-# It asks about the check, not about the issue's state. issue-close closes an
-# issue when the promotion puts its fix on production, so asking for it closed
-# before promoting would be a circle.
+# With sites, it asks about the check, not about the issue's state. issue-close
+# closes an issue when the promotion puts its fix on production, so asking for
+# it closed before promoting would be a circle.
 #
 # How to skip it -- for a hotfix, or when the gate itself is what is broken --
 # is the caller's business; this only reports.
 #
 # Settings: github.repo, issues.verified-field, issues.unverified-value,
-# staging.name, production.name, staging.version-url, production.version-url.
-# Reasons: DECISIONS.md in the release-tools repository.
+# deploy.environments, and with sites staging.name, production.name,
+# staging.version-url, production.version-url. Reasons: DECISIONS.md in the
+# release-tools repository.
 #
 # usage: issue-gate
 set -euo pipefail
@@ -72,92 +84,139 @@ case "${1:-}" in
 esac
 
 rt_init
-rt_need gh jq curl
+rt_need gh jq
 
 REPO=$RT_repo
 VERIFIED_FIELD=$RT_verified_field
-STAGING=$RT_staging_name
-PRODUCTION=$RT_production_name
-
-staging=$(rt_serving staging)
-prod=$(rt_serving production)
-
-echo "$STAGING ($RT_staging_version_url): ${staging:-unknown}"
-echo "$PRODUCTION ($RT_production_version_url): ${prod:-unknown}"
-echo
-
-[ -n "$staging" ] || {
-    echo "issue-gate: $STAGING is not reporting a release." >&2
-    echo "            It did not answer, predates version reporting, or was built" >&2
-    echo "            from an untagged tree. Deploy a tagged build to $STAGING." >&2
-    exit 2; }
-
-#
-# show-ref, here and wherever a tag is looked up: git rev-parse takes any name
-# ending in -g<hash> to be that commit, refs/tags/ in front or not.
-#
-git show-ref -q --verify "refs/tags/$staging" || {
-    echo "issue-gate: $STAGING reports '$staging', which is not a tag in this clone." >&2
-    echo "            Fetch tags (git fetch --tags), or $STAGING is running a build" >&2
-    echo "            from somebody else's tree." >&2
-    exit 2; }
-
-#
-# Nothing on production to compare against -- a first deploy, or a build that
-# cannot report a release. Everything ever tagged counts as new.
-#
-if [ -n "$prod" ] && git show-ref -q --verify "refs/tags/$prod" ; then
-    tags=$(git tag -l 'fixes/*' 'partial/*' --merged "$staging" --no-merged "$prod")
-    echo "range: $prod..$staging"
-else
-    tags=$(git tag -l 'fixes/*' 'partial/*' --merged "$staging")
-    echo "range: ($PRODUCTION release unknown)..$staging -- treating everything as new"
-fi
-
-[ -n "$tags" ] || { echo; echo "no fixes in this range -- nothing to verify."; exit 0; }
 
 total=0
 ok=0
 pending=""
 
-while read -r tag ; do
-    [ -n "$tag" ] || continue
-    n=${tag##*/}
+# count N WHY TITLE -- one fix asked about: verified when WHY is empty.
+count() {
     total=$((total+1))
-
-    fix_commit=$(git rev-list -n1 "$tag")
-
-    body=$(gh api "repos/$REPO/issues/$n" 2>/dev/null || true)
-    title=$(printf '%s' "$body" | jq -r '.title // ""')
-    v=$(rt_verified_value "$body")
-
-    #
-    # Not `v == what staging is serving right now`.
-    #
-    # Verification is about a fix, not about a moment. Checking #1 against
-    # release A and then shipping B for unrelated work does not make that check
-    # wrong -- A still contains #1's fix, unchanged. Requiring equality would
-    # demand re-verification of everything every time anything else ships, which
-    # in a batch of any size is every time.
-    #
-    # So: is the recorded build one that contains this fix? If the fix is later
-    # redone, fixes/N moves to a new commit, the old build no longer contains
-    # it, and the verification stops counting -- with no extra bookkeeping,
-    # because the tag already says where the fix is.
-    #
-    why=""
-    if ! rc=$(rt_recorded_commit "$v") ; then
-        why="${v:-(not verified)}"
-    elif ! git merge-base --is-ancestor "$fix_commit" "$rc" 2>/dev/null ; then
-        why="$v predates this fix"
-    fi
-
-    if [ -z "$why" ] ; then
+    if [ -z "$2" ] ; then
         ok=$((ok+1))
     else
-        pending="${pending}${n}\t${why}\t${title}\n"
+        pending="${pending}$1\t$2\t$3\n"
     fi
-done < <(printf '%s\n' "$tags")
+}
+
+if rt_deploys ; then
+    rt_need curl
+    STAGING=$RT_staging_name
+    PRODUCTION=$RT_production_name
+
+    staging=$(rt_serving staging)
+    prod=$(rt_serving production)
+
+    echo "$STAGING ($RT_staging_version_url): ${staging:-unknown}"
+    echo "$PRODUCTION ($RT_production_version_url): ${prod:-unknown}"
+    echo
+
+    [ -n "$staging" ] || {
+        echo "issue-gate: $STAGING is not reporting a release." >&2
+        echo "            It did not answer, predates version reporting, or was built" >&2
+        echo "            from an untagged tree. Deploy a tagged build to $STAGING." >&2
+        exit 2; }
+
+    #
+    # show-ref, here and wherever a tag is looked up: git rev-parse takes any name
+    # ending in -g<hash> to be that commit, refs/tags/ in front or not.
+    #
+    git show-ref -q --verify "refs/tags/$staging" || {
+        echo "issue-gate: $STAGING reports '$staging', which is not a tag in this clone." >&2
+        echo "            Fetch tags (git fetch --tags), or $STAGING is running a build" >&2
+        echo "            from somebody else's tree." >&2
+        exit 2; }
+
+    #
+    # Nothing on production to compare against -- a first deploy, or a build that
+    # cannot report a release. Everything ever tagged counts as new.
+    #
+    if [ -n "$prod" ] && git show-ref -q --verify "refs/tags/$prod" ; then
+        tags=$(git tag -l 'fixes/*' 'partial/*' --merged "$staging" --no-merged "$prod")
+        echo "range: $prod..$staging"
+    else
+        tags=$(git tag -l 'fixes/*' 'partial/*' --merged "$staging")
+        echo "range: ($PRODUCTION release unknown)..$staging -- treating everything as new"
+    fi
+
+    [ -n "$tags" ] || { echo; echo "no fixes in this range -- nothing to verify."; exit 0; }
+
+    while read -r tag ; do
+        [ -n "$tag" ] || continue
+        n=${tag##*/}
+        fix_commit=$(git rev-list -n1 "$tag")
+
+        body=$(gh api "repos/$REPO/issues/$n" 2>/dev/null || true)
+        title=$(printf '%s' "$body" | jq -r '.title // ""')
+        v=$(rt_verified_value "$body")
+
+        #
+        # Not `v == what staging is serving right now`.
+        #
+        # Verification is about a fix, not about a moment. Checking #1 against
+        # release A and then shipping B for unrelated work does not make that
+        # check wrong -- A still contains #1's fix, unchanged. Requiring equality
+        # would demand re-verification of everything every time anything else
+        # ships, which in a batch of any size is every time.
+        #
+        # So: is the recorded build one that contains this fix? If the fix is
+        # later redone, fixes/N moves to a new commit, the old build no longer
+        # contains it, and the verification stops counting -- with no extra
+        # bookkeeping, because the tag already says where the fix is.
+        #
+        if why=$(rt_check_covers "$v" "$fix_commit") ; then
+            why=""
+        else
+            why=${why:-(not verified)}
+        fi
+        count "$n" "$why" "$title"
+    done < <(printf '%s\n' "$tags")
+else
+    echo "releases: published by their tags (deploy.environments = none)"
+
+    open=$(rt_open_issues) || {
+        echo "issue-gate: could not list the open issues in $REPO" >&2
+        exit 2; }
+
+    unreleased=""
+    while read -r tag ; do
+        [ -n "$tag" ] || continue
+        n=${tag##*/}
+        case "$n" in ''|*[!0-9]*) continue ;; esac
+        #
+        # A fixes/ tag supersedes a partial/ one for the same issue, as in
+        # issue-sync: only the one that finished the issue is asked about.
+        #
+        case "$tag" in
+            partial/*) git show-ref -q --verify "refs/tags/fixes/$n" && continue ;;
+        esac
+        row=$(printf '%s\n' "$open" | jq -c --argjson n "$n" 'select(.number == $n)')
+        [ -n "$row" ] || continue               # closed, or no such issue
+        fix_commit=$(git rev-list -n1 "$tag")
+        if ! rt_released_in "$fix_commit" >/dev/null ; then
+            unreleased="$unreleased #$n"
+            continue
+        fi
+        title=$(jq -r '.title // ""' <<<"$row")
+        v=$(rt_verified_value "$row")
+
+        if [ "$(jq -r '.state_reason // ""' <<<"$row")" = reopened ] ; then
+            why="reopened -- a person closes it"
+        elif why=$(rt_check_covers "$v" "$fix_commit") ; then
+            why=""
+        else
+            why=${why:-(not verified)}
+        fi
+        count "$n" "$why" "$title"
+    done < <(git tag -l 'fixes/*' 'partial/*')
+
+    [ -z "$unreleased" ] || echo "not in a release yet:$unreleased"
+    [ "$total" -gt 0 ] || { echo; echo "no open issue has a fix in a release -- nothing to verify."; exit 0; }
+fi
 
 echo
 echo "verified: $ok of $total"
@@ -170,13 +229,26 @@ if [ -n "$pending" ] ; then
         printf '  #%-4s %-34s %s\n' "$n" "$v" "$t"
     done
     echo
-    echo "Each one needs '$VERIFIED_FIELD' set to the build it was checked"
-    echo "in. Any build containing the fix counts -- a later release for unrelated"
-    echo "work does not invalidate an earlier check."
-    echo "Nobody has to close anything: the promotion closes what it puts live."
+    if rt_deploys ; then
+        echo "Each one needs '$VERIFIED_FIELD' set to the build it was checked"
+        echo "in. Any build containing the fix counts -- a later release for unrelated"
+        echo "work does not invalidate an earlier check."
+        echo "Nobody has to close anything: the promotion closes what it puts live."
+    else
+        echo "Each one needs '$VERIFIED_FIELD' set to the release it was checked"
+        echo "in, in a project that uses it. Any release containing the fix counts --"
+        echo "a later release for unrelated work does not invalidate an earlier check."
+        echo "issue-close then closes it. A reopened issue is the exception: its old"
+        echo "tag and check would close it again, so a person closes it once it is"
+        echo "checked again."
+    fi
     echo "Anything genuinely still broken should be left unset, with a comment."
     exit 1
 fi
 
 echo
-echo "every fix in $staging is verified -- clear to promote."
+if rt_deploys ; then
+    echo "every fix in $staging is verified -- clear to promote."
+else
+    echo "every released fix of an open issue is verified -- issue-close closes the finished ones."
+fi

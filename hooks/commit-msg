@@ -8,8 +8,8 @@
 #
 # Closed would then mean "somebody wrote some code": the issue reads as done
 # before the change is released, deployed or seen by anyone. With the release
-# tools, an issue closes when the promotion puts its verified fix live, and
-# that only means something if nothing else closes it first.
+# tools, an issue closes once its fix is live and verified, and that only
+# means something if nothing else closes it first.
 #
 # Say `See #12` or `refs #12` instead -- those link without closing -- and
 # record the fix with `@@TOOLS_DIR@@/fixes 12`, which tags the commit and leaves
@@ -49,8 +49,8 @@ seen by anyone.
   * to link without closing:  See #12   or   refs #12
   * to record an actual fix:  @@TOOLS_DIR@@/fixes 12
 
-  (fixes tags the commit; the promotion that puts it live, verified, closes
-   the issue.)
+  (fixes tags the commit; issue-close closes the issue once the fix is live
+   and verified.)
 
 Deliberate and you know why? git commit --no-verify
 

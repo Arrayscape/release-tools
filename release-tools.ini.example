@@ -1,6 +1,8 @@
 # release-tools.ini -- copy this to the top of your repository and fill in
 # every empty setting. All of them are required and none has a default: a tool
 # that finds one missing, empty, misspelt or set twice stops and says which.
+# The one exception is a library or tool, which has no sites: see
+# deploy.environments.
 #
 # This is INI as git writes its own config, and the tools read it with
 # `git config -f release-tools.ini`; that command with --list shows exactly what
@@ -34,6 +36,22 @@ target-label =
 # The GitHub login that new issues with no assignee are given to, for triage.
 assignee =
 
+[deploy]
+# Where releases go. One of:
+#
+#   staging production   a site: each release is deployed to staging, checked
+#                        there, and the same build promoted to production
+#   none                 a library or tool: pushing a release's tag publishes
+#                        it, and its fixes are checked in a project that uses it
+#
+# With none, delete live-marker below and the [staging] and [production]
+# sections: nothing reads them, so a tool that finds one stops.
+environments =
+
+# The line a deploy prints, after any leading spaces, only once the new version
+# is serving. ci-explain uses it to tell "the site changed" from "it did not".
+live-marker =
+
 # What the people using the tools call each environment: the one fixes are
 # checked on, and the public one. Used in messages and button names: "staging",
 # "test", "production". And the address at which each reports what it is
@@ -46,11 +64,6 @@ version-url =
 [production]
 name =
 version-url =
-
-[deploy]
-# The line a deploy prints, after any leading spaces, only once the new version
-# is serving. ci-explain uses it to tell "the site changed" from "it did not".
-live-marker =
 
 [install]
 # Where install puts the tools and the git hooks, relative to the top of the

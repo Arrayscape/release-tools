@@ -22,6 +22,10 @@
 #   RT_BIN    the directory holding the tools
 #   RT_ORG    the owner half of github.repo: org issue fields belong to it
 #
+# A library or tool sets deploy.environments = none and leaves out the settings
+# for sites (RT_SITE_SETTINGS); their variables are then empty, and rt_deploys
+# says which kind of project this is.
+#
 # Written for bash 3.2, because that is what macOS ships as /bin/bash.
 
 # Each setting's name in release-tools.ini, and the variable it is read into.
@@ -32,6 +36,7 @@ issues.verified-field    verified_field
 issues.unverified-value  unverified_value
 issues.target-label      target_label
 issues.assignee          assignee
+deploy.environments      environments
 staging.name             staging_name
 staging.version-url      staging_version_url
 production.name          production_name
@@ -40,6 +45,11 @@ deploy.live-marker       live_marker
 install.tools-dir        tools_dir
 install.hooks-dir        hooks_dir
 "
+
+# The settings that only a project with sites has. With deploy.environments =
+# none there is nothing for them to describe, so they are left out, and one
+# left in is an error: it would sit there unread, like a misspelt one.
+RT_SITE_SETTINGS="staging.name staging.version-url production.name production.version-url deploy.live-marker"
 
 RT_NAME=${RT_NAME:-${0##*/}}
 
@@ -51,6 +61,11 @@ rt_die() {
 # rt_help -- print the running tool's opening comment, which is its manual.
 rt_help() {
     awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
+}
+
+rt_site_setting() {   # rt_site_setting NAME -- true if only a project with sites has NAME
+    case " $RT_SITE_SETTINGS " in *" $1 "*) return 0 ;; esac
+    return 1
 }
 
 # rt_setting_var NAME -- print the variable behind setting NAME (section.key),
@@ -67,7 +82,14 @@ rt_setting_var() {
 
 # rt_load_config ROOT -- read ROOT/release-tools.ini into the RT_ variables, or stop.
 rt_load_config() {
-    local root=$1 entry key value var err seen=" " missing="" d
+    local root=$1 entry key value var err seen=" " missing="" d words
+    #
+    # Every variable starts empty, so a tool never sees one left over from its
+    # environment, and the site settings a library leaves out are empty rather
+    # than unset. A tool still asks rt_deploys before using those.
+    #
+    set -- $RT_SETTINGS
+    while [ $# -ge 2 ] ; do printf -v "RT_$2" '%s' ""; shift 2; done
     [ -f "$root/release-tools.ini" ] || rt_die "no release-tools.ini in $root. Every setting is
     required and none has a default: copy release-tools.ini.example from the
     release-tools repository and fill in each line."
@@ -94,9 +116,32 @@ rt_load_config() {
         printf -v "RT_$var" '%s' "$value"
     done < <(cd "$root" && git config -f release-tools.ini --list -z)
 
+    #
+    # deploy.environments says which settings the rest of the file needs, so it
+    # is read before anything is called missing. Until it is set, only the
+    # settings every project has are asked for: a library told it lacks
+    # staging.name would go and invent one.
+    #
+    if [ -n "$RT_environments" ] ; then
+        read -r -a words <<<"$RT_environments"     # any run of spaces is one
+        RT_environments="${words[*]}"
+        case "$RT_environments" in
+            "staging production"|none) ;;
+            *) rt_die "release-tools.ini: deploy.environments must be 'staging production' or 'none', not '$RT_environments'" ;;
+        esac
+    fi
+
     set -- $RT_SETTINGS
     while [ $# -ge 2 ] ; do
-        case "$seen" in *" $1 "*) ;; *) missing="$missing $1" ;; esac
+        if ! rt_site_setting "$1" ; then
+            case "$seen" in *" $1 "*) ;; *) missing="$missing $1" ;; esac
+        elif [ "$RT_environments" = "staging production" ] ; then
+            case "$seen" in *" $1 "*) ;; *) missing="$missing $1" ;; esac
+        elif [ "$RT_environments" = none ] ; then
+            case "$seen" in
+                *" $1 "*) rt_die "release-tools.ini: deploy.environments is none, so $1 is never read. Remove it." ;;
+            esac
+        fi
         shift 2
     done
     [ -z "$missing" ] || rt_die "release-tools.ini is missing:$missing"
@@ -152,6 +197,21 @@ rt_sha256() {
     fi
 }
 
+# rt_deploys -- true if releases go to sites (deploy.environments = staging
+# production), false if the project is a library or tool, published by its
+# release tags and checked in the projects that use it (none).
+rt_deploys() {
+    [ "$RT_environments" = "staging production" ]
+}
+
+# rt_installed_settings -- the settings install writes into the files it copies,
+# one per line. install records their digest in the manifest, and `check`
+# compares it, so both read this one list.
+rt_installed_settings() {
+    printf 'install.tools-dir=%s\ninstall.hooks-dir=%s\nissues.assignee=%s\ndeploy.environments=%s\nstaging.name=%s\n' \
+        "$RT_tools_dir" "$RT_hooks_dir" "$RT_assignee" "$RT_environments" "$RT_staging_name"
+}
+
 # rt_env_name staging|production -- what this project calls that environment.
 rt_env_name() {
     case "$1" in
@@ -181,6 +241,8 @@ rt_version_url() {
 # things from "the site is down", so the caller decides what each one means.
 rt_serving() {
     local url body
+    rt_deploys || rt_die "deploy.environments is none: there is no staging or production to ask.
+    A release is published by its tag; the newest is: git tag -l 'release-*' --sort=-v:refname"
     url=$(rt_version_url "$1")
     body=$(curl -fsS -m 20 "$url" 2>/dev/null) || return 0
     printf '%s' "$body" | jq -r '.version // ""' 2>/dev/null | grep -v '^(untagged)$' || true
@@ -240,6 +302,48 @@ rt_recorded_commit() {
             git rev-parse -q --verify "refs/tags/$full^{commit}" 2>/dev/null
             ;;
     esac
+}
+
+# rt_check_covers VALUE COMMIT -- does the verification VALUE cover the fix at
+# COMMIT? True and silent if it names a build that contains COMMIT. Otherwise
+# false, printing why: VALUE itself when it names no build (nothing when it is
+# empty), or that the build it names predates the fix.
+#
+# Containment, not equality with any particular release: a later release for
+# unrelated work does not make an earlier check wrong, and a fix that is redone
+# moves its tag, so the old check stops counting by itself.
+rt_check_covers() {
+    local rc
+    if ! rc=$(rt_recorded_commit "$1") ; then
+        printf '%s' "$1"; return 1
+    fi
+    git merge-base --is-ancestor "$2" "$rc" 2>/dev/null && return 0
+    printf '%s predates this fix' "$1"; return 1
+}
+
+# rt_released_in COMMIT -- the release that first contains COMMIT, or fail if
+# none does yet. What issue-sync writes into issues.fixed-field.
+rt_released_in() {
+    local rel
+    rel=$(git describe --contains --match 'release-[0-9]*' "$1" 2>/dev/null) || return 1
+    printf '%s' "${rel%%[~^]*}"
+}
+
+# rt_release_before RELEASE -- the nearest release RELEASE was cut after: the
+# newest one its commit's history holds. Fails if there is none, as at a first
+# release.
+rt_release_before() {
+    git describe --tags --abbrev=0 --match 'release-[0-9]*' "refs/tags/$1^" 2>/dev/null
+}
+
+# rt_open_issues -- every open issue, pull requests left out, one JSON object
+# per line: number, title, state_reason and the issue fields. One paginated
+# list rather than a request per fix, which matters once a project has fixed
+# hundreds of things.
+rt_open_issues() {
+    gh api --paginate "repos/$RT_repo/issues?state=open&per_page=100" \
+      | jq -c '.[] | select(.pull_request == null)
+               | {number, title, state_reason, issue_field_values}'
 }
 
 rt_need() {   # rt_need CMD... -- stop unless each command is installed
